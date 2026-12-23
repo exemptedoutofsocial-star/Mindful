@@ -144,9 +144,7 @@ object AnkiHelper {
     fun openAnkiDeck(context: Context, deckId: Long = -1L): Boolean {
         return try {
             val intent = if (deckId > 0) {
-                Intent("com.ichi2.anki.DO_SYNC").apply {
-                    // Attempt standard AnkiDroid reviewer launch intent
-                    action = Intent.ACTION_VIEW
+                Intent(Intent.ACTION_VIEW).apply {
                     setPackage(AppConstants.ANKIDROID_PACKAGE)
                     putExtra("deckId", deckId)
                 }

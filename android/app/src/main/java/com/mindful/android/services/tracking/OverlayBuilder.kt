@@ -101,13 +101,15 @@ object OverlayBuilder {
 
         // Emergency / Contextual action button
         val emergencyBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_emergency)
-        if (state.actionUri != null && state.actionLabel != null) {
+        val actionUri = state.actionUri
+        val actionLabel = state.actionLabel
+        if (actionUri != null && actionLabel != null) {
             emergencyBtn.visibility = View.VISIBLE
-            emergencyBtn.text = state.actionLabel
+            emergencyBtn.text = actionLabel
             emergencyBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
                     context.applicationContext.startActivity(
-                        AppUtils.getIntentForMindfulUri(context, state.actionUri)
+                        AppUtils.getIntentForMindfulUri(context, actionUri)
                     )
                     dismissOverlay.invoke()
                 }

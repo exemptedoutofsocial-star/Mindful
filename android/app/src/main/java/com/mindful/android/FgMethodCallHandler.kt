@@ -456,9 +456,24 @@ class FgMethodCallHandler(
 
             "updateStudyConfigJson" -> {
                 val json = call.arguments<String>() ?: "{}"
+                val prev = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                val cfg = StudyConfig.fromJson(json)
+                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
+                    val isWeakening =
+                        (prev.youtubeStudyEnabled && !cfg.youtubeStudyEnabled) ||
+                        (prev.chromeStudyAllowlistEnabled && !cfg.chromeStudyAllowlistEnabled) ||
+                        (prev.chromeBlockUnreadableUrl && !cfg.chromeBlockUnreadableUrl) ||
+                        (prev.instagramDirectOnlyEnabled && !cfg.instagramDirectOnlyEnabled) ||
+                        (prev.scheduledChatEnabled && !cfg.scheduledChatEnabled) ||
+                        (prev.morningPlannerEnabled && !cfg.morningPlannerEnabled) ||
+                        (prev.morningAnkiMandatory && !cfg.morningAnkiMandatory)
+                    if (isWeakening) {
+                        result.success(false)
+                        return
+                    }
+                }
                 SharedPrefsHelper.getSetStudyConfigJson(context, json)
                 scheduleMorningPlannerIfEnabled(context)
-                val cfg = StudyConfig.fromJson(json)
                 if (trackerServiceConn.isActive) {
                     trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
                 } else if (cfg.scheduledChatEnabled || cfg.morningAnkiMandatory) {

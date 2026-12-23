@@ -96,11 +96,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         trackingManager = TrackingManager(context = this)
         deviceFeaturesManager = DeviceFeaturesManager(
             context = this,
-            blockedContentGoBack = this::goBackWithToast
+            blockedContentGoBack = { goBackWithToast() }
         )
         shortsPlatformManager = ShortsPlatformManager(
             context = this,
-            blockedContentGoBack = this::goBackWithToast
+            blockedContentGoBack = { goBackWithToast() }
         )
         studyContentManager = StudyContentManager(
             context = this,
@@ -110,7 +110,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             context = this,
             shortsPlatformManager = shortsPlatformManager,
             studyContentManager = studyContentManager,
-            blockedContentGoBack = this::goBackWithToast
+            blockedContentGoBack = { action, msg -> goBackWithToast(action, msg) }
         )
 
         // Register shared prefs listener and load data
@@ -156,8 +156,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             if (!desiredEvents.contains(event.eventType) || executorService.isShutdown) return
 
             executorService.submit {
-                // Determine package and event source node
-                val eventPackageName = event.packageName.toString()
+                // Determine package and event source node (null-safe)
+                val eventPackageName = event.packageName?.toString() ?: return@submit
                 val node = if (eventPackageName == REDDIT_PACKAGE) event.source
                 else rootInActiveWindow ?: event.source
 

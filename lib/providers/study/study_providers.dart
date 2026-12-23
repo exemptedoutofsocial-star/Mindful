@@ -20,10 +20,15 @@ class StudyConfigNotifier extends StateNotifier<StudyConfig> {
     state = StudyConfig.fromJsonString(raw);
   }
 
-  Future<void> update(StudyConfig next) async {
-    state = next;
-    await MethodChannelService.instance
+  Future<bool> update(StudyConfig next) async {
+    final saved = await MethodChannelService.instance
         .updateStudyConfigJson(jsonEncode(next.toJson()));
+    if (saved) {
+      state = next;
+    } else {
+      await load();
+    }
+    return saved;
   }
 }
 
@@ -56,44 +61,65 @@ class PomodoroNotifier extends StateNotifier<PomodoroState> {
         state.phase == PomodoroPhase.breakTime) {
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         _reconcilePhase();
-        // Force listener refresh for countdown UI
-        state = state.copyWith();
+        // Only force UI tick refresh if still running
+        if (state.phase == PomodoroPhase.work ||
+            state.phase == PomodoroPhase.breakTime) {
+          state = state.copyWith();
+        }
       });
     }
   }
 
+  /// Loops across elapsed phases so process death over multiple rounds restores
+  /// the exact right phase/round and counts ONLY completed work time.
   void _reconcilePhase() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (state.phase == PomodoroPhase.work && now >= state.phaseEndEpochMs) {
-      // Count ONLY completed work time in focus stats
-      final logged = state.totalWorkSecondsLogged + (state.workMinutes * 60);
-      if (state.currentRound >= state.totalRounds) {
-        state = state.copyWith(
-          phase: PomodoroPhase.completed,
-          phaseEndEpochMs: 0,
-          totalWorkSecondsLogged: logged,
+    var updated = state;
+    var changed = false;
+
+    while ((updated.phase == PomodoroPhase.work ||
+            updated.phase == PomodoroPhase.breakTime) &&
+        updated.phaseEndEpochMs > 0 &&
+        now >= updated.phaseEndEpochMs) {
+      changed = true;
+      if (updated.phase == PomodoroPhase.work) {
+        final logged =
+            updated.totalWorkSecondsLogged + (updated.workMinutes * 60);
+        if (updated.currentRound >= updated.totalRounds) {
+          updated = updated.copyWith(
+            phase: PomodoroPhase.completed,
+            phaseEndEpochMs: 0,
+            totalWorkSecondsLogged: logged,
+          );
+          break;
+        } else {
+          updated = updated.copyWith(
+            phase: PomodoroPhase.breakTime,
+            phaseEndEpochMs:
+                updated.phaseEndEpochMs + (updated.breakMinutes * 60 * 1000),
+            totalWorkSecondsLogged: logged,
+          );
+        }
+      } else {
+        updated = updated.copyWith(
+          phase: PomodoroPhase.work,
+          currentRound: updated.currentRound + 1,
+          phaseEndEpochMs:
+              updated.phaseEndEpochMs + (updated.workMinutes * 60 * 1000),
         );
+      }
+    }
+
+    if (changed) {
+      state = updated;
+      if (state.phase == PomodoroPhase.completed) {
         MethodChannelService.instance.setPomodoroBreak(false);
         _ticker?.cancel();
-      } else {
-        // Auto-transition to break and relax session-level restrictions
-        state = state.copyWith(
-          phase: PomodoroPhase.breakTime,
-          phaseEndEpochMs: now + (state.breakMinutes * 60 * 1000),
-          totalWorkSecondsLogged: logged,
-        );
+      } else if (state.phase == PomodoroPhase.breakTime) {
         MethodChannelService.instance.setPomodoroBreak(true);
+      } else if (state.phase == PomodoroPhase.work) {
+        MethodChannelService.instance.setPomodoroBreak(false);
       }
-      _persist();
-    } else if (state.phase == PomodoroPhase.breakTime &&
-        now >= state.phaseEndEpochMs) {
-      // Auto-transition back to work and restore session-level rules
-      state = state.copyWith(
-        phase: PomodoroPhase.work,
-        currentRound: state.currentRound + 1,
-        phaseEndEpochMs: now + (state.workMinutes * 60 * 1000),
-      );
-      MethodChannelService.instance.setPomodoroBreak(false);
       _persist();
     }
   }
