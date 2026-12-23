@@ -41,8 +41,16 @@ jobs:
         continue-on-error: true
         run: flutter analyze
 
-      - name: Build Debug APK
-        run: flutter build apk --debug
+      - name: Restore persistent debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: mindful-debug-keystore-v1
+
+      - name: Build Debug APK (updateable in-place)
+        run: |
+          BUILD_NUM=$((120 + ${{ github.run_number }}))
+          flutter build apk --debug --build-number=$BUILD_NUM
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
