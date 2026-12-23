@@ -77,8 +77,11 @@ class MidnightResetReceiver : BroadcastReceiver() {
 
         override fun doWork(): Result {
             try {
-                // Clear clock skew flag at genuine midnight reset
-                SharedPrefsHelper.setClockSkewDetected(context, false)
+                // Clear clock skew flag ONLY if automatic network time is enabled
+                if (SharedPrefsHelper.isAutoTimeEnabled(context)) {
+                    SharedPrefsHelper.setClockSkewDetected(context, false)
+                    SharedPrefsHelper.recordClockAnchor(context)
+                }
 
                 // Let tracking service know about midnight reset
                 mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->

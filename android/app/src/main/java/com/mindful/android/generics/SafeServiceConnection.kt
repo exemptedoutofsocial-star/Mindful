@@ -18,6 +18,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.utils.Utils
 
@@ -63,14 +64,19 @@ class SafeServiceConnection<T : Service>(
 //    val isConnected: Boolean get() = service != null
 
     /**
-     * Binds the service if it is currently running.
+     * Binds the service if it is currently running (or forces bind when [autoCreate] is true).
      */
-    fun bindService() {
-        if (!mIsBound && Utils.isServiceRunning(context, serviceClass)) {
+    fun bindService(autoCreate: Boolean = false) {
+        if (mIsBound && service != null) {
+            mOnServiceConnected?.invoke(service!!)
+            return
+        }
+        if (!mIsBound && (autoCreate || Utils.isServiceRunning(context, serviceClass))) {
             try {
                 val bindIntent = Intent(context, serviceClass)
                 bindIntent.setAction(ServiceBinder.ACTION_BIND_TO_MINDFUL)
-                context.bindService(bindIntent, this, Context.BIND_WAIVE_PRIORITY)
+                val flags = if (autoCreate) Context.BIND_AUTO_CREATE else Context.BIND_WAIVE_PRIORITY
+                context.bindService(bindIntent, this, flags)
             } catch (e: Exception) {
                 SharedPrefsHelper.insertCrashLogToPrefs(context, e)
                 Log.e(
@@ -106,18 +112,24 @@ class SafeServiceConnection<T : Service>(
     }
 
     /**
-     * Starts and binds the service if it is not already running.
+     * Starts and binds the service reliably across Android 8-15.
+     * Always binds with BIND_AUTO_CREATE so callbacks are never dropped before
+     * `getRunningServices()` reports the newly started service.
      */
     fun startAndBind() {
-        if (!Utils.isServiceRunning(context, serviceClass)) {
-            context.startService(
-                Intent(
-                    context,
-                    serviceClass
-                ).setAction(ServiceBinder.ACTION_START_MINDFUL_SERVICE)
+        try {
+            val intent = Intent(context, serviceClass)
+                .setAction(ServiceBinder.ACTION_START_MINDFUL_SERVICE)
+            ContextCompat.startForegroundService(context, intent)
+        } catch (e: Exception) {
+            SharedPrefsHelper.insertCrashLogToPrefs(context, e)
+            Log.e(
+                "Mindful.SafeServiceConnection",
+                "startAndBind: Failed to start foreground service " + serviceClass.name,
+                e
             )
         }
-        bindService()
+        bindService(autoCreate = true)
     }
 
     /**

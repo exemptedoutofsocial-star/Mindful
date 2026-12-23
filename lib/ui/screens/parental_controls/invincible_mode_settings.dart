@@ -101,6 +101,17 @@ class InvincibleModeSettings extends ConsumerWidget {
               fontWeight: FontWeight.bold,
             ),
             onPressed: () async {
+              /// Refresh clock-tamper detection first so changing the clock can't unlock this window!
+              final tampered = await ref
+                  .read(parentalControlsProvider.notifier)
+                  .refreshClockTamperStatus();
+              if (!context.mounted) return;
+              if (tampered) {
+                context.showSnackAlert(
+                  "Clock tampering / manual time detected! Restore Automatic Date & Time first.",
+                );
+                return;
+              }
               /// Check if between the specified window
               if (parentalControls.isInvincibleModeOn &&
                   !ref

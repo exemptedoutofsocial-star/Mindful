@@ -375,6 +375,12 @@ class FgMethodCallHandler(
             // ==============================================================================================================
 
             "disableDeviceAdmin" -> {
+                if (!SharedPrefsHelper.isUninstallWindowAllowedNow(context) ||
+                    SharedPrefsHelper.isInvincibleModeRestrictingNow(context)
+                ) {
+                    result.success(false)
+                    return
+                }
                 NewActivitiesLaunchHelper.disableDeviceAdmin(context)
                 result.success(true)
             }
@@ -447,7 +453,25 @@ class FgMethodCallHandler(
             }
 
             "isClockSkewDetected" -> {
-                result.success(SharedPrefsHelper.isClockSkewDetected(context))
+                result.success(SharedPrefsHelper.isTimeTampered(context))
+            }
+
+            "isAutoTimeEnabled" -> {
+                result.success(SharedPrefsHelper.isAutoTimeEnabled(context))
+            }
+
+            "isInvincibleModeRestrictingNow" -> {
+                result.success(SharedPrefsHelper.isInvincibleModeRestrictingNow(context))
+            }
+
+            "isUninstallWindowAllowedNow" -> {
+                result.success(SharedPrefsHelper.isUninstallWindowAllowedNow(context))
+            }
+
+            "updateUninstallWindowTod" -> {
+                val tod = call.arguments<Int>() ?: 0
+                SharedPrefsHelper.setUninstallWindowTod(context, tod)
+                result.success(true)
             }
 
             "getStudyConfigJson" -> {

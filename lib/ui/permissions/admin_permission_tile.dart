@@ -41,7 +41,23 @@ class AdminPermissionTile extends ConsumerWidget {
     }
 
     if (isAdminEnabled) {
-      /// User wants to Disable
+      /// User wants to Disable — refresh native clock tamper check first!
+      final tampered = await ref
+          .read(parentalControlsProvider.notifier)
+          .refreshClockTamperStatus();
+      if (!context.mounted) return;
+      if (tampered) {
+        context.showSnackAlert(
+          "Manual time or clock change detected! Enable Automatic Date & Time to unlock Uninstall Window.",
+        );
+        return;
+      }
+      final isInvincibleLocked = ref.read(parentalControlsProvider).isInvincibleModeOn &&
+          !ref.read(parentalControlsProvider.notifier).isBetweenInvincibleWindow;
+      if (isInvincibleLocked) {
+        context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+        return;
+      }
       if (ref
           .read(parentalControlsProvider.notifier)
           .isBetweenUninstallWindow) {

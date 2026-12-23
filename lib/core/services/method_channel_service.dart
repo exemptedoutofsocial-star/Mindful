@@ -443,6 +443,25 @@ class MethodChannelService {
   Future<bool> isClockSkewDetected() async =>
       await _methodChannel.invokeMethod<bool>('isClockSkewDetected') ?? false;
 
+  Future<bool> isAutoTimeEnabled() async =>
+      await _methodChannel.invokeMethod<bool>('isAutoTimeEnabled') ?? true;
+
+  Future<bool> isInvincibleModeRestrictingNow() async =>
+      await _methodChannel
+          .invokeMethod<bool>('isInvincibleModeRestrictingNow') ??
+      false;
+
+  Future<bool> isUninstallWindowAllowedNow() async =>
+      await _methodChannel.invokeMethod<bool>('isUninstallWindowAllowedNow') ??
+      true;
+
+  Future<bool> updateUninstallWindowTod(int todMinutes) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'updateUninstallWindowTod',
+        todMinutes,
+      ) ??
+      false;
+
   Future<String> getStudyConfigJson() async =>
       await _methodChannel.invokeMethod<String>('getStudyConfigJson') ?? '{}';
 

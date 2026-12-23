@@ -10,6 +10,7 @@ import 'package:mindful/core/extensions/ext_widget.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/models/study_models.dart';
 import 'package:mindful/providers/apps/apps_info_provider.dart';
+import 'package:mindful/providers/focus/focus_mode_provider.dart';
 import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/providers/system/parental_controls_provider.dart';
 import 'package:mindful/ui/common/content_section_header.dart';
@@ -145,17 +146,43 @@ class _PomodoroTab extends ConsumerWidget {
                       FilledButton.icon(
                         icon: const Icon(FluentIcons.play_20_filled),
                         label: const Text("Start"),
-                        onPressed: () => notifier.start(),
+                        onPressed: () async {
+                          await notifier.start();
+                          // Also start FocusSessionService with the user's configured Focus profile apps
+                          // so Pomodoro work phase ACTUALLY blocks distracting apps and break relaxes them!
+                          final focusState = ref.read(focusModeProvider);
+                          if (focusState.activeSession.value == null) {
+                            if (focusState.focusProfile.distractingApps.isNotEmpty) {
+                              await ref
+                                  .read(focusModeProvider.notifier)
+                                  .startNewSession();
+                            } else if (context.mounted) {
+                              context.showSnackAlert(
+                                "Pomodoro started. Add distracting apps in Focus Mode to block them during work rounds.",
+                              );
+                            }
+                          }
+                        },
                       ),
                     if (isRunning)
                       OutlinedButton.icon(
                         icon: const Icon(FluentIcons.stop_20_filled),
                         label: const Text("Stop"),
-                        onPressed: () {
+                        onPressed: () async {
                           if (!_canRelaxUnderInvincibleMode(context, ref)) {
                             return;
                           }
-                          notifier.stop();
+                          await notifier.stop();
+                          final active =
+                              ref.read(focusModeProvider).activeSession.value;
+                          if (active != null) {
+                            await ref
+                                .read(focusModeProvider.notifier)
+                                .giveUpOrFinishFocusSession(
+                                  isTheSessionSuccessful: false,
+                                  isFiniteSession: active.durationSecs > 0,
+                                );
+                          }
                         },
                       ),
                   ],
@@ -983,6 +1010,26 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(FluentIcons.lock_open_20_regular),
+                    label: const Text("Turn Off Anki Gate"),
+                    onPressed: () async {
+                      if (!_canRelaxUnderInvincibleMode(context, ref)) return;
+                      final ok = await MethodChannelService.instance
+                          .setMorningAnkiLockActive(false);
+                      if (!ok && mounted) {
+                        context.showSnackAlert(
+                          context.locale.invincible_mode_snack_alert,
+                        );
+                        return;
+                      }
+                      await notifier.update(
+                        cfg.copyWith(morningAnkiMandatory: false),
+                      );
+                      await _checkAnki();
+                    },
+                  ),
                 ],
               ),
             ),
@@ -1027,18 +1074,26 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
         ).sliver,
         DefaultListTile(
           position: ItemPosition.bottom,
-          titleText: "Mandatory Anki Lock",
+          titleText: "Mandatory Anki Gate",
           subtitleText:
-              "Cannot be bypassed while locked — device stays blocked until configured deck has 0 due cards.",
+              "When ON, blocks non-allowlisted apps until the selected Anki deck has 0 due cards. Turn OFF anytime outside Invincible Mode.",
           switchValue: cfg.morningAnkiMandatory,
-          onPressed: () {
-            if (cfg.morningAnkiMandatory &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
-              return;
+          onPressed: () async {
+            if (cfg.morningAnkiMandatory) {
+              if (!_canRelaxUnderInvincibleMode(context, ref)) return;
+              final unlocked = await MethodChannelService.instance
+                  .setMorningAnkiLockActive(false);
+              if (!unlocked && mounted) {
+                context.showSnackAlert(
+                  context.locale.invincible_mode_snack_alert,
+                );
+                return;
+              }
             }
-            notifier.update(cfg.copyWith(
+            await notifier.update(cfg.copyWith(
               morningAnkiMandatory: !cfg.morningAnkiMandatory,
             ));
+            await _checkAnki();
           },
         ).sliver,
         ContentSectionHeader(title: "AnkiDroid Integration Status").sliver,
@@ -1240,8 +1295,16 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                       IconButton(
                         tooltip: "Start Focus",
                         icon: const Icon(FluentIcons.play_20_regular),
-                        onPressed: () {
-                          ref.read(pomodoroProvider.notifier).start();
+                        onPressed: () async {
+                          await ref.read(pomodoroProvider.notifier).start();
+                          final focusState = ref.read(focusModeProvider);
+                          if (focusState.activeSession.value == null &&
+                              focusState.focusProfile.distractingApps.isNotEmpty) {
+                            await ref
+                                .read(focusModeProvider.notifier)
+                                .startNewSession();
+                          }
+                          if (!context.mounted) return;
                           final controller = TabControllerProvider.maybeOf(context);
                           if (controller != null) {
                             controller.animateToTab(0);

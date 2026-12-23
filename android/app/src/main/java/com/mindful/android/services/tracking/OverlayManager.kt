@@ -36,16 +36,33 @@ class OverlayManager(
     private val context: Context,
 ) {
     private var overlays: ConcurrentLinkedDeque<View> = ConcurrentLinkedDeque()
+    @Volatile
+    private var currentOverlayPkg: String? = null
+    @Volatile
+    private var currentOverlayType: com.mindful.android.enums.RestrictionType? = null
     private val windowManager: WindowManager =
         context.getSystemService(WINDOW_SERVICE) as WindowManager
 
+    fun isShowingFor(
+        packageName: String,
+        type: com.mindful.android.enums.RestrictionType,
+    ): Boolean = overlays.isNotEmpty() && currentOverlayPkg == packageName && currentOverlayType == type
 
-    /// Animate out the overlay safely (prevents stale/detached view crashes)
-    fun dismissSheetOverlay() {
+    /// Remove overlay safely (immediately detaches on replacement to prevent zombie overlap)
+    fun dismissSheetOverlay(immediate: Boolean = false) {
+        currentOverlayPkg = null
+        currentOverlayType = null
         while (overlays.isNotEmpty()) {
             val sheetOverlay = overlays.pollFirst() ?: break
             ThreadUtils.runOnMainThread {
                 runCatching {
+                    sheetOverlay.animate().cancel()
+                    if (immediate) {
+                        if (sheetOverlay.isAttachedToWindow) {
+                            windowManager.removeView(sheetOverlay)
+                        }
+                        return@runCatching
+                    }
                     // Get views
                     val bg = sheetOverlay.findViewById<View>(R.id.overlay_background)
                     val quote = sheetOverlay.findViewById<View>(R.id.overlay_sheet_quote_panel)
@@ -76,8 +93,10 @@ class OverlayManager(
         restrictionState: RestrictionState,
         addReminderWithDelay: ((futureMinutes: Int) -> Unit)? = null,
     ) {
-        // Return if overlay is not null
-        if (overlays.isNotEmpty()) return
+        // Avoid duplicating an already-active overlay for the same package & type
+        if (isShowingFor(packageName, restrictionState.type)) return
+        // Cleanly detach any prior overlay immediately so WindowManager never stacks views
+        if (overlays.isNotEmpty()) dismissSheetOverlay(immediate = true)
 
         ThreadUtils.runOnMainThread {
             runCatching {
@@ -130,6 +149,8 @@ class OverlayManager(
                 sheetOverlay.also {
                     windowManager.addView(it, params)
                     overlays.push(it)
+                    currentOverlayPkg = packageName
+                    currentOverlayType = restrictionState.type
                     Utils.vibrateDevice(context, 50L)
 
                     // Get views

@@ -36,10 +36,11 @@ object AppConstants {
     const val SETTINGS_PACKAGE: String = "com.android.settings"
     const val SYSTEM_UI_PACKAGE: String = "com.android.systemui"
 
-    // Common OEM Settings packages for tamper protection
+    // Common OEM Settings packages for tamper protection & time-changer blocking
     val SETTINGS_PACKAGES: Set<String> = setOf(
         "com.android.settings",
         "com.samsung.android.settings",
+        "com.xiaomi.misettings",
         "com.miui.securitycenter",
         "com.coloros.safecenter",
         "com.oplus.safecenter",

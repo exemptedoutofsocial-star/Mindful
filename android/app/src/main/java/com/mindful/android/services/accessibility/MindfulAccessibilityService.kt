@@ -158,6 +158,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             executorService.submit {
                 // Determine package and event source node (null-safe)
                 val eventPackageName = event.packageName?.toString() ?: return@submit
+                val eventClassName = event.className?.toString()
                 val node = if (eventPackageName == REDDIT_PACKAGE) event.source
                 else rootInActiveWindow ?: event.source
 
@@ -165,13 +166,14 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     // Broadcast event
                     trackingManager.onNewEvent("${it.packageName}")
 
-                    // CRITICAL FIX: Always run tamper protection when Device Admin is enabled,
-                    // even if no wellbeing content blocks are configured!
-                    if (eventPackageName in devicePlatformPackages) {
+                    // CRITICAL FIX: Always run tamper & time-changer protection for SETTINGS_PACKAGES
+                    // whenever Admin, Invincible Mode, Offline Learning, Anki Lock, or Focus is active!
+                    if (eventPackageName in SETTINGS_PACKAGES) {
                         deviceFeaturesManager.blockFeatures(
-                            eventPackageName,
-                            it,
-                            wellbeing.copy()
+                            packageName = eventPackageName,
+                            node = it,
+                            wellBeing = wellbeing.copy(),
+                            eventClassName = eventClassName,
                         )
                     }
 

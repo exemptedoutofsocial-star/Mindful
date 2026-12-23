@@ -23,17 +23,37 @@ final parentalControlsProvider =
 );
 
 class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
-  /// Returns `TRUE` if the time now is between the uninstall window otherwise `FALSE`.
-  bool get isBetweenUninstallWindow => DateTime.now().isBetweenTod(
-        state.uninstallWindowTime,
-        TimeOfDayAdapter.fromMinutes(state.uninstallWindowTime.toMinutes + 10),
-      );
+  bool _listenerAdded = false;
+  bool _isTimeTampered = false;
 
-  /// Returns `TRUE` if the time now is between the invincible window otherwise `FALSE`.
-  bool get isBetweenInvincibleWindow => DateTime.now().isBetweenTod(
-        state.invincibleWindowTime,
-        TimeOfDayAdapter.fromMinutes(state.invincibleWindowTime.toMinutes + 10),
-      );
+  /// True when manual time / disabled auto-time / monotonic drift was detected.
+  bool get isTimeTampered => _isTimeTampered;
+
+  /// Returns `TRUE` ONLY if the time now is between the uninstall window
+  /// AND the system clock has not been tampered with (auto-time ON, no skew).
+  bool get isBetweenUninstallWindow {
+    if (_isTimeTampered) return false;
+    return DateTime.now().isBetweenTod(
+      state.uninstallWindowTime,
+      TimeOfDayAdapter.fromMinutes(state.uninstallWindowTime.toMinutes + 10),
+    );
+  }
+
+  /// Returns `TRUE` ONLY if the time now is between the invincible window
+  /// AND the system clock has not been tampered with (auto-time ON, no skew).
+  bool get isBetweenInvincibleWindow {
+    if (_isTimeTampered) return false;
+    return DateTime.now().isBetweenTod(
+      state.invincibleWindowTime,
+      TimeOfDayAdapter.fromMinutes(state.invincibleWindowTime.toMinutes + 10),
+    );
+  }
+
+  /// Refreshes native clock-tamper detection state.
+  Future<bool> refreshClockTamperStatus() async {
+    _isTimeTampered = await MethodChannelService.instance.isClockSkewDetected();
+    return _isTimeTampered;
+  }
 
   ParentalControlsNotifier() : super(defaultParentalControlsModel) {
     init();
@@ -43,24 +63,32 @@ class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
   Future<ParentalControls> init() async {
     final dao = DriftDbService.instance.driftDb.uniqueRecordsDao;
     state = await dao.loadParentalControls();
-    await MethodChannelService.instance.updateInvincibleModeState(
-      isOn: state.isInvincibleModeOn,
-      windowStartTod: state.invincibleWindowTime.toMinutes,
-    );
+    await _syncNative(state);
+    await refreshClockTamperStatus();
 
-    /// Listen to provider and save changes to database + sync native Invincible Mode
-    addListener(
-      fireImmediately: false,
-      (state) {
-        dao.saveParentalControls(state);
-        MethodChannelService.instance.updateInvincibleModeState(
-          isOn: state.isInvincibleModeOn,
-          windowStartTod: state.invincibleWindowTime.toMinutes,
-        );
-      },
-    );
+    /// Guard against duplicate listener registration (called from both constructor & SplashScreen)
+    if (!_listenerAdded) {
+      _listenerAdded = true;
+      addListener(
+        fireImmediately: false,
+        (state) {
+          dao.saveParentalControls(state);
+          _syncNative(state);
+        },
+      );
+    }
 
     return state;
+  }
+
+  Future<void> _syncNative(ParentalControls current) async {
+    await MethodChannelService.instance.updateInvincibleModeState(
+      isOn: current.isInvincibleModeOn,
+      windowStartTod: current.invincibleWindowTime.toMinutes,
+    );
+    await MethodChannelService.instance.updateUninstallWindowTod(
+      current.uninstallWindowTime.toMinutes,
+    );
   }
 
   /// Switch protected access

@@ -79,12 +79,20 @@ class MindfulTrackerService : Service() {
     @WorkerThread
     private fun onNewAppLaunch(packageName: String) {
         try {
-            reminderManager.cancelReminders()
-            overlayManager.dismissSheetOverlay()
-
             /// check current restrictions
             val currentOrFutureState = restrictionManager.isAppRestricted(packageName)
             Log.d(TAG, "onNewAppLaunch: $packageName's evaluated state => $currentOrFutureState")
+
+            // If the exact same blocked overlay is already showing, keep it steady (no flicker)
+            if (currentOrFutureState != null &&
+                currentOrFutureState.timeLeftMillis <= 0L &&
+                overlayManager.isShowingFor(packageName, currentOrFutureState.type)
+            ) {
+                return
+            }
+
+            reminderManager.cancelReminders()
+            overlayManager.dismissSheetOverlay()
 
             currentOrFutureState?.let {
                 /// Already restricted

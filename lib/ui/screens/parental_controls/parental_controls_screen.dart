@@ -120,6 +120,26 @@ class ParentalControlsScreen extends ConsumerWidget {
                     fontWeight: FontWeight.bold,
                   ),
                   onPressed: () async {
+                    /// Refresh clock-tamper detection first!
+                    final tampered = await ref
+                        .read(parentalControlsProvider.notifier)
+                        .refreshClockTamperStatus();
+                    if (!context.mounted) return;
+                    if (tampered) {
+                      context.showSnackAlert(
+                        "Clock tampering / manual time detected! Restore Automatic Date & Time first.",
+                      );
+                      return;
+                    }
+                    if (parentalControls.isInvincibleModeOn &&
+                        !ref
+                            .read(parentalControlsProvider.notifier)
+                            .isBetweenInvincibleWindow) {
+                      context.showSnackAlert(
+                        context.locale.invincible_mode_snack_alert,
+                      );
+                      return;
+                    }
                     /// Check if between the specified window
                     if (isAdminEnabled &&
                         !ref

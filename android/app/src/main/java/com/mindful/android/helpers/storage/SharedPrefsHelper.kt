@@ -54,6 +54,9 @@ object SharedPrefsHelper {
     private const val PREF_KEY_ANKI_LAST_DUE_COUNT = "ankiLastDueCount"
     private const val PREF_KEY_INVINCIBLE_ON = "invincibleModeOn"
     private const val PREF_KEY_INVINCIBLE_WINDOW_TOD = "invincibleWindowTod"
+    private const val PREF_KEY_UNINSTALL_WINDOW_TOD = "uninstallWindowTod"
+    private const val PREF_KEY_CLOCK_ANCHOR_WALL = "clockAnchorWallMs"
+    private const val PREF_KEY_CLOCK_ANCHOR_ELAPSED = "clockAnchorElapsedMs"
     const val DEFAULT_DAILY_EMERGENCY_PASSES = 3
 
     private var mCrashLogPrefs: SharedPreferences? = null
@@ -439,7 +442,7 @@ object SharedPrefsHelper {
         return json
     }
 
-    // ==================== NATIVE INVINCIBLE MODE ====================
+    // ==================== NATIVE INVINCIBLE MODE & TIME-CHANGE GUARD ====================
 
     fun setInvincibleMode(context: Context, isOn: Boolean, windowStartTod: Int) {
         checkAndInitializeUniquePrefs(context)
@@ -447,14 +450,82 @@ object SharedPrefsHelper {
             .putBoolean(PREF_KEY_INVINCIBLE_ON, isOn)
             .putInt(PREF_KEY_INVINCIBLE_WINDOW_TOD, windowStartTod)
             .apply()
+        if (isAutoTimeEnabled(context)) {
+            recordClockAnchor(context)
+        }
+    }
+
+    fun isInvincibleModeOn(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getBoolean(PREF_KEY_INVINCIBLE_ON, false)
+    }
+
+    fun setUninstallWindowTod(context: Context, windowStartTod: Int) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putInt(PREF_KEY_UNINSTALL_WINDOW_TOD, windowStartTod)
+            .apply()
+    }
+
+    fun recordClockAnchor(context: Context) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putLong(PREF_KEY_CLOCK_ANCHOR_WALL, System.currentTimeMillis())
+            .putLong(PREF_KEY_CLOCK_ANCHOR_ELAPSED, android.os.SystemClock.elapsedRealtime())
+            .apply()
+    }
+
+    fun isAutoTimeEnabled(context: Context): Boolean {
+        return runCatching {
+            android.provider.Settings.Global.getInt(
+                context.contentResolver,
+                android.provider.Settings.Global.AUTO_TIME,
+                0
+            ) == 1
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Detects clock manipulation via:
+     * 1. Explicit clock-skew flag set by TimeChangeReceiver
+     * 2. Disabled automatic network time (`AUTO_TIME == 0`)
+     * 3. Monotonic elapsedRealtime vs wall-clock drift (> 2 minutes)
+     */
+    fun isTimeTampered(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        if (mUniquePrefs!!.getBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, false)) return true
+        if (!isAutoTimeEnabled(context)) return true
+
+        val anchorWall = mUniquePrefs!!.getLong(PREF_KEY_CLOCK_ANCHOR_WALL, 0L)
+        val anchorElapsed = mUniquePrefs!!.getLong(PREF_KEY_CLOCK_ANCHOR_ELAPSED, 0L)
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (anchorWall > 0L && anchorElapsed > 0L && nowElapsed >= anchorElapsed) {
+            val wallDelta = System.currentTimeMillis() - anchorWall
+            val elapsedDelta = nowElapsed - anchorElapsed
+            if (kotlin.math.abs(wallDelta - elapsedDelta) > 120_000L) {
+                setClockSkewDetected(context, true)
+                return true
+            }
+        }
+        return false
     }
 
     fun isInvincibleModeRestrictingNow(context: Context): Boolean {
         checkAndInitializeUniquePrefs(context)
         val isOn = mUniquePrefs!!.getBoolean(PREF_KEY_INVINCIBLE_ON, false)
         if (!isOn) return false
+        // If clock was tampered with or auto-time is off, lock Invincible window shut
+        if (isTimeTampered(context)) return true
         val startTod = mUniquePrefs!!.getInt(PREF_KEY_INVINCIBLE_WINDOW_TOD, 0)
         val endTod = (startTod + 10) % (24 * 60)
         return com.mindful.android.utils.DateTimeUtils.isTimeOutsideTODs(startTod, endTod)
+    }
+
+    fun isUninstallWindowAllowedNow(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        if (isTimeTampered(context)) return false
+        val startTod = mUniquePrefs!!.getInt(PREF_KEY_UNINSTALL_WINDOW_TOD, 0)
+        val endTod = (startTod + 10) % (24 * 60)
+        return !com.mindful.android.utils.DateTimeUtils.isTimeOutsideTODs(startTod, endTod)
     }
 }

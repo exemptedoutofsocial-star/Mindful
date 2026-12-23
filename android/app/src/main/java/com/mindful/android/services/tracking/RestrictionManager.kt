@@ -235,6 +235,7 @@ class RestrictionManager(
         }
 
         // Precedence 5b: Hourly Chat/DM Budget (e.g. max 10 mins per hour, strictly UNDER daily limit)
+        val futureStates: MutableSet<RestrictionState> = mutableSetOf()
         if (studyConfig.hourlyChatLimitEnabled && packageName in studyConfig.chatApps) {
             val nowMs = System.currentTimeMillis()
             val hourStartMs = java.util.Calendar.getInstance().apply {
@@ -254,11 +255,25 @@ class RestrictionManager(
                     actionLabel = "Edit Chat Limit",
                     actionUri = "com.mindful.android://open/study?tab=2",
                 )
+            } else {
+                // Schedule exact expiration so user is kicked out the moment the hourly quota ends!
+                futureStates.add(
+                    RestrictionState(
+                        type = RestrictionType.SCHEDULED_CHAT,
+                        timeLeftMillis = (hourlyLimitSec - hourlyUsageSec) * 1000L,
+                        screenTimeUsed = hourlyUsageSec,
+                        screenTimeLimit = hourlyLimitSec,
+                        detail = "Hourly DM limit reached (${studyConfig.hourlyChatLimitMins} min/hour). Daily limit still applies.",
+                    )
+                )
             }
         }
 
-        // If no per-app restrictions
-        val restriction = appsRestrictions[packageName] ?: return null
+        // If no per-app restrictions, still return hourly DM expiration if scheduled
+        val restriction = appsRestrictions[packageName]
+        if (restriction == null) {
+            return futureStates.minByOrNull { it.timeLeftMillis }
+        }
 
         // Precedence 6a: Persistent app launch count
         val launchCount = appsLaunchCount.getOrDefault(packageName, 0) + 1
@@ -270,20 +285,14 @@ class RestrictionManager(
         appsLaunchCount[packageName] = launchCount
         SharedPrefsHelper.saveAppsLaunchCount(context, launchCountDateKey, appsLaunchCount)
 
-        val futureStates: MutableSet<RestrictionState> = mutableSetOf()
-
         // Precedence 6b: Evaluate active periods
         evaluateActivePeriodLimit(restriction, futureStates)?.let { return it }
 
         // Precedence 6c: Evaluate screen time
         evaluateScreenTimeLimit(restriction, futureStates)?.let { return it }
 
-        // Return the nearest expiration
-        return if (futureStates.isNotEmpty()) {
-            futureStates.minBy { it.timeLeftMillis }
-        } else {
-            null
-        }
+        // Return the nearest expiration (hourly DM OR daily limit OR active period)
+        return futureStates.minByOrNull { it.timeLeftMillis }
     }
 
     private fun evaluateIfAlreadyRestricted(packageName: String): RestrictionState? {

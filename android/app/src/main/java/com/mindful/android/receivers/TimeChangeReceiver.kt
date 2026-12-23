@@ -23,8 +23,12 @@ class TimeChangeReceiver : BroadcastReceiver() {
             Intent.ACTION_DATE_CHANGED,
             -> {
                 Log.w(TAG, "onReceive: System clock/timezone changed (${intent.action})")
-                // Flag clock skew so daily emergency passes cannot be reset by jumping dates
-                if (intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_DATE_CHANGED) {
+                // Flag clock skew whenever time/date/timezone is manually changed (or auto-time is disabled)
+                val autoTimeOn = SharedPrefsHelper.isAutoTimeEnabled(context)
+                if (intent.action == Intent.ACTION_TIME_CHANGED ||
+                    intent.action == Intent.ACTION_DATE_CHANGED ||
+                    !autoTimeOn
+                ) {
                     SharedPrefsHelper.setClockSkewDetected(context, true)
                 }
                 // Reschedule midnight reset and morning planner alarms

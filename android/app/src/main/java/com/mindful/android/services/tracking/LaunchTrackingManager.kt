@@ -48,10 +48,13 @@ class LaunchTrackingManager(
 
     private var lastUsageQueryTimestamp = System.currentTimeMillis()
     private var lastLaunchedApp = ""
-    private var activeApps = LinkedHashSet<String>()
+    // Keyed by "packageName/className" so Activity A pausing doesn't drop Activity B of the same app
+    private val activeActivities = LinkedHashMap<String, String>()
+    private var lastActiveSnapshot: Set<String> = emptySet()
 
     /** Returns a snapshot of all currently visible/resumed packages (split-screen safe). */
-    fun getActiveAppsSnapshot(): Set<String> = synchronized(activeApps) { activeApps.toSet() }
+    fun getActiveAppsSnapshot(): Set<String> =
+        synchronized(activeActivities) { activeActivities.values.toSet() }
 
     init {
         // Register receivers
@@ -121,28 +124,35 @@ class LaunchTrackingManager(
             while (it.hasNextEvent()) {
                 it.getNextEvent(currentEvent)
 
-                val packageName = currentEvent.packageName
+                val packageName = currentEvent.packageName ?: continue
+                val activityKey = "$packageName/${currentEvent.className ?: ""}"
                 when (currentEvent.eventType) {
                     UsageEvents.Event.ACTIVITY_RESUMED ->
-                        synchronized(activeApps) { activeApps.add(packageName) }
+                        synchronized(activeActivities) {
+                            activeActivities.remove(activityKey)
+                            activeActivities[activityKey] = packageName
+                        }
 
                     UsageEvents.Event.ACTIVITY_PAUSED,
                     UsageEvents.Event.ACTIVITY_STOPPED ->
-                        synchronized(activeApps) { activeApps.remove(packageName) }
+                        synchronized(activeActivities) { activeActivities.remove(activityKey) }
 
                     else -> {}
                 }
             }
         }
 
-        // Check every active window so split-screen / multi-window cannot bypass blocks
+        // Only notify when the visible package set actually changes (prevents 750ms spam loop!)
         val snapshot = getActiveAppsSnapshot()
-        if (snapshot.isNotEmpty()) {
-            // Prefer the most recently resumed app, but re-evaluate if multiple windows are active
-            val latest = snapshot.last()
-            if (snapshot.size > 1 || lastLaunchedApp != latest) {
+        if (snapshot.isNotEmpty() && snapshot != lastActiveSnapshot) {
+            lastActiveSnapshot = snapshot
+            // Prefer the most recently resumed app
+            val latest = synchronized(activeActivities) { activeActivities.values.lastOrNull() }
+            if (latest != null && latest != lastLaunchedApp) {
                 invokeNewAppLaunched(latest)
             }
+        } else if (snapshot.isEmpty()) {
+            lastActiveSnapshot = emptySet()
         }
         Log.d(TAG, "findLaunchedApp: Opened app:$lastLaunchedApp Active apps: $snapshot ")
     }
