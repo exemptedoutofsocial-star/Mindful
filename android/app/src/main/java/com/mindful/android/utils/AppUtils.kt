@@ -50,7 +50,7 @@ object AppUtils {
 
         return PendingIntent.getActivity(
             context.applicationContext,
-            0,
+            uriString.hashCode(),
             getIntentForMindfulUri(context, uriString),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )

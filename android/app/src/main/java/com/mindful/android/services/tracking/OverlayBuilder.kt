@@ -209,19 +209,34 @@ object OverlayBuilder {
             }
         }
 
-        // Close app button
+        // Close app button (for strict Offline/Anki lock, route back to Mindful instead of blocked Home)
         val closeAppBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_close_app)
-        closeAppBtn.text = context.getString(R.string.app_paused_overlay_button_close_app, appName)
-        closeAppBtn.setOnClickListener {
-            ThreadUtils.runOnMainThread {
-                /// Go to home
-                val homeIntent = Intent(Intent.ACTION_MAIN)
-                homeIntent.addCategory(Intent.CATEGORY_HOME)
-                homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.applicationContext.startActivity(homeIntent)
+        val isStrictLock = state.type == RestrictionType.OFFLINE_LEARNING ||
+                state.type == RestrictionType.MORNING_ANKI
+        if (isStrictLock) {
+            closeAppBtn.text = "Return to Mindful"
+            closeAppBtn.setOnClickListener {
+                ThreadUtils.runOnMainThread {
+                    val uri = state.actionUri ?: "com.mindful.android://open/study?tab=1"
+                    context.applicationContext.startActivity(
+                        AppUtils.getIntentForMindfulUri(context, uri)
+                    )
+                    dismissOverlay.invoke()
+                }
+            }
+        } else {
+            closeAppBtn.text = context.getString(R.string.app_paused_overlay_button_close_app, appName)
+            closeAppBtn.setOnClickListener {
+                ThreadUtils.runOnMainThread {
+                    /// Go to home
+                    val homeIntent = Intent(Intent.ACTION_MAIN)
+                    homeIntent.addCategory(Intent.CATEGORY_HOME)
+                    homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.applicationContext.startActivity(homeIntent)
 
-                /// Remove overlay
-                dismissOverlay.invoke()
+                    /// Remove overlay
+                    dismissOverlay.invoke()
+                }
             }
         }
 

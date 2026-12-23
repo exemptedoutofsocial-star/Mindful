@@ -7,6 +7,8 @@ import com.mindful.android.AppConstants
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.utils.Utils
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Enforces study-focused content controls:
@@ -41,14 +43,13 @@ class StudyContentManager(
         )
         private val YOUTUBE_CHANNEL_ID_REGEX = Regex("""UC[a-zA-Z0-9_-]{22}""")
         private val YOUTUBE_HANDLE_REGEX = Regex("""@[a-zA-Z0-9._-]{3,30}""")
+
+        // Shared across service + FgMethodCallHandler so the UI can display live classification status
+        val variantSupportStatus = ConcurrentHashMap<String, String>()
     }
 
-    private var youtubeMetadataRetryCount = 0
-    private var lastYoutubeTitleHash = 0
-
-    // Tracks whether a given Instagram package variant (e.g., com.instagram.basel)
-    // exposes classifiable screen signals.
-    val variantSupportStatus = mutableMapOf<String, String>()
+    private val youtubeMetadataRetryCount = AtomicInteger(0)
+    private val lastYoutubeTitleHash = AtomicInteger(0)
 
     /**
      * Checks YouTube Study Mode for a video/channel screen.
@@ -69,7 +70,7 @@ class StudyContentManager(
             node.findAccessibilityNodeInfosByViewId("$packageName:id/watch_player").isNotEmpty() ||
                 node.findAccessibilityNodeInfosByViewId("$packageName:id/player_view").isNotEmpty()
         if (!isWatchScreen) {
-            youtubeMetadataRetryCount = 0
+            youtubeMetadataRetryCount.set(0)
             return
         }
 
@@ -78,9 +79,8 @@ class StudyContentManager(
         val text = collectedText.toString()
 
         val titleHash = text.take(120).hashCode()
-        if (titleHash != lastYoutubeTitleHash) {
-            lastYoutubeTitleHash = titleHash
-            youtubeMetadataRetryCount = 0
+        if (titleHash != lastYoutubeTitleHash.getAndSet(titleHash)) {
+            youtubeMetadataRetryCount.set(0)
         }
 
         val channelIds = YOUTUBE_CHANNEL_ID_REGEX.findAll(text).map { it.value }.toSet()
@@ -90,11 +90,11 @@ class StudyContentManager(
             .toSet()
 
         if (channelIds.isEmpty() && handles.isEmpty()) {
-            youtubeMetadataRetryCount++
-            if (youtubeMetadataRetryCount <= MAX_YOUTUBE_METADATA_RETRIES) {
+            val attempt = youtubeMetadataRetryCount.incrementAndGet()
+            if (attempt <= MAX_YOUTUBE_METADATA_RETRIES) {
                 Log.d(
                     TAG,
-                    "checkYouTubeStudyMode: Metadata missing (retry $youtubeMetadataRetryCount/$MAX_YOUTUBE_METADATA_RETRIES)"
+                    "checkYouTubeStudyMode: Metadata missing (retry $attempt/$MAX_YOUTUBE_METADATA_RETRIES)"
                 )
                 return
             }
@@ -105,7 +105,7 @@ class StudyContentManager(
             return
         }
 
-        youtubeMetadataRetryCount = 0
+        youtubeMetadataRetryCount.set(0)
         val idAllowed = channelIds.any { it in studyConfig.allowedYoutubeChannelIds }
         val handleAllowed = handles.any { it in studyConfig.allowedYoutubeHandles }
 

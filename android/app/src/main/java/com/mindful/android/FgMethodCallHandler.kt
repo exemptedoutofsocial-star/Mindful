@@ -585,6 +585,16 @@ class FgMethodCallHandler(
                 result.success(AnkiHelper.openAnkiDeck(context, deckId))
             }
 
+            "requestAnkiPermission" -> {
+                result.success(activity?.let { AnkiHelper.requestAnkiPermission(it) } ?: false)
+            }
+
+            "getStudyVariantStatuses" -> {
+                result.success(
+                    HashMap(com.mindful.android.services.accessibility.StudyContentManager.variantSupportStatus)
+                )
+            }
+
             "setMorningAnkiLockActive" -> {
                 val active = call.arguments<Boolean>() ?: false
                 if (!active && SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {

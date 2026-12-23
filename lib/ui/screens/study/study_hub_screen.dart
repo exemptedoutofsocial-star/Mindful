@@ -18,6 +18,7 @@ import 'package:mindful/ui/common/rounded_container.dart';
 import 'package:mindful/ui/common/scaffold_shell.dart';
 import 'package:mindful/ui/common/sliver_tabs_bottom_padding.dart';
 import 'package:mindful/ui/common/styled_text.dart';
+import 'package:mindful/ui/controllers/tab_controller_provider.dart';
 import 'package:mindful/ui/dialogs/confirmation_dialog.dart';
 
 /// Returns `true` if relaxing/disabling a restriction is permitted right now.
@@ -264,6 +265,7 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
   bool _isActive = false;
   int _remainingSec = 0;
   List<String> _allowlist = [];
+  bool _hasLoadedInitialAllowlist = false;
   Timer? _timer;
 
   @override
@@ -282,10 +284,17 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
   Future<void> _refresh() async {
     final status = await MethodChannelService.instance.getOfflineLearningStatus();
     if (!mounted) return;
+    final active = status['isActive'] as bool? ?? false;
+    final nativeAllowlist =
+        (status['allowlist'] as List?)?.cast<String>() ?? [];
     setState(() {
-      _isActive = status['isActive'] as bool? ?? false;
+      _isActive = active;
       _remainingSec = (status['remainingSeconds'] as num?)?.toInt() ?? 0;
-      _allowlist = (status['allowlist'] as List?)?.cast<String>() ?? [];
+      // Only overwrite user's allowlist checkboxes on initial load or while locked
+      if (!_hasLoadedInitialAllowlist || active) {
+        _allowlist = nativeAllowlist;
+        _hasLoadedInitialAllowlist = true;
+      }
     });
   }
 
@@ -381,6 +390,28 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
             ),
           ),
         ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Auto Do Not Disturb (Block Notifications)",
+          subtitleText:
+              "Automatically turns DND ON during Offline Learning and restores it on exit.",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.offlineLearningAutoDnd),
+          ),
+          onPressed: () {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.offlineLearningAutoDnd &&
+                _isActive &&
+                !_canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    offlineLearningAutoDnd: !cfg.offlineLearningAutoDnd,
+                  ),
+                );
+          },
+        ).sliver,
         ContentSectionHeader(title: "Study-App Dock (Allowlist)").sliver,
         if (_allowlist.isNotEmpty)
           SliverList(
@@ -449,6 +480,19 @@ class _StudyControlsTab extends ConsumerStatefulWidget {
 class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
   final _ytController = TextEditingController();
   final _chromeController = TextEditingController();
+  Map<String, String> _variantStatuses = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadVariantStatuses();
+  }
+
+  Future<void> _loadVariantStatuses() async {
+    final map = await MethodChannelService.instance.getStudyVariantStatuses();
+    if (!mounted) return;
+    setState(() => _variantStatuses = map);
+  }
 
   @override
   void dispose() {
@@ -477,6 +521,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
   Widget build(BuildContext context) {
     final cfg = ref.watch(studyConfigProvider);
     final notifier = ref.read(studyConfigProvider.notifier);
+    final appsMap = ref.watch(appsInfoProvider).value ?? {};
+    final sortedApps = appsMap.entries.toList()
+      ..sort((a, b) => a.value.name.compareTo(b.value.name));
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
@@ -676,7 +723,7 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.bottom,
           titleText: "Include com.instagram.basel",
           subtitleText:
-              "Experimental: displays unsupported status if layout signals cannot be classified.",
+              "Status: ${_variantStatuses['com.instagram.basel'] ?? 'not_checked_yet'} — Note: com.instagram.basel is Instagram Edits, not main Instagram.",
           switchValue:
               cfg.instagramDirectPackages.contains('com.instagram.basel'),
           onPressed: () {
@@ -790,6 +837,49 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
             ],
           ),
         ).sliver,
+        ContentSectionHeader(
+          title: "Chat / DM Apps (${cfg.chatApps.length} selected)",
+        ).sliver,
+        if (sortedApps.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(12),
+            child: StyledText(
+              "No installed apps loaded yet.",
+              fontSize: 13,
+              isSubtitle: true,
+            ),
+          ).sliver
+        else
+          SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, i) {
+                final entry = sortedApps[i];
+                final pkg = entry.key;
+                final selected = cfg.chatApps.contains(pkg);
+                return DefaultListTile(
+                  position: ItemPosition.mid,
+                  titleText: entry.value.name,
+                  subtitleText: pkg,
+                  switchValue: selected,
+                  onPressed: () {
+                    final next = [...cfg.chatApps];
+                    if (selected) {
+                      if ((cfg.scheduledChatEnabled ||
+                              cfg.hourlyChatLimitEnabled) &&
+                          !_canRelaxUnderInvincibleMode(context, ref)) {
+                        return;
+                      }
+                      next.remove(pkg);
+                    } else {
+                      next.add(pkg);
+                    }
+                    notifier.update(cfg.copyWith(chatApps: next));
+                  },
+                );
+              },
+              childCount: sortedApps.length,
+            ),
+          ),
         const SliverTabsBottomPadding(),
       ],
     );
@@ -901,9 +991,9 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
           position: ItemPosition.top,
           titleText: "Enable Morning Planner prompt",
           subtitleText:
-              "Opt-in daily schedule (${(cfg.morningPlannerTod ~/ 60).toString().padLeft(2, '0')}:${(cfg.morningPlannerTod % 60).toString().padLeft(2, '0')})",
+              "Opt-in daily schedule (${(cfg.morningPlannerTod ~/ 60).toString().padLeft(2, '0')}:${(cfg.morningPlannerTod % 60).toString().padLeft(2, '0')}) — tap to change time",
           switchValue: cfg.morningPlannerEnabled,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.morningPlannerEnabled &&
                 !_canRelaxUnderInvincibleMode(context, ref)) {
               return;
@@ -911,6 +1001,28 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
             notifier.update(cfg.copyWith(
               morningPlannerEnabled: !cfg.morningPlannerEnabled,
             ));
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Morning Planner time",
+          trailing: StyledText(
+            "${(cfg.morningPlannerTod ~/ 60).toString().padLeft(2, '0')}:${(cfg.morningPlannerTod % 60).toString().padLeft(2, '0')}",
+            fontSize: 14,
+          ),
+          onPressed: () async {
+            final picked = await showTimePicker(
+              context: context,
+              initialTime: TimeOfDay(
+                hour: cfg.morningPlannerTod ~/ 60,
+                minute: cfg.morningPlannerTod % 60,
+              ),
+            );
+            if (picked != null) {
+              notifier.update(cfg.copyWith(
+                morningPlannerTod: picked.hour * 60 + picked.minute,
+              ));
+            }
           },
         ).sliver,
         DefaultListTile(
@@ -953,14 +1065,47 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                       label: const Text("Refresh"),
                       onPressed: _checkAnki,
                     ),
+                    if (_isInstalled && !_hasPermission)
+                      FilledButton.icon(
+                        icon: const Icon(FluentIcons.key_20_regular),
+                        label: const Text("Grant Anki Permission"),
+                        onPressed: () async {
+                          await MethodChannelService.instance
+                              .requestAnkiPermission();
+                          await Future.delayed(
+                            const Duration(milliseconds: 800),
+                          );
+                          await _checkAnki();
+                        },
+                      ),
                     if (!_isInstalled || !_hasPermission)
                       TextButton(
                         onPressed: () {
                           context.showSnackAlert(
-                            "Install AnkiDroid & enable database access in AnkiDroid Settings → Advanced.",
+                            "Install AnkiDroid & grant Mindful database access to enable strict Anki locking.",
                           );
                         },
                         child: const Text("Setup Help / Skip for now"),
+                      ),
+                    if (!_isLocked &&
+                        _isInstalled &&
+                        _hasPermission &&
+                        (cfg.morningAnkiDeckId > 0 ||
+                            cfg.morningAnkiDeckName.isNotEmpty))
+                      FilledButton.icon(
+                        icon: const Icon(FluentIcons.lock_closed_20_regular),
+                        label: const Text("Lock Until Deck Done"),
+                        onPressed: () async {
+                          if (_dueCount == 0) {
+                            context.showSnackAlert(
+                              "Selected deck already has 0 due cards today!",
+                            );
+                            return;
+                          }
+                          await MethodChannelService.instance
+                              .setMorningAnkiLockActive(true);
+                          await _checkAnki();
+                        },
                       ),
                   ],
                 ),
@@ -1097,10 +1242,15 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                         icon: const Icon(FluentIcons.play_20_regular),
                         onPressed: () {
                           ref.read(pomodoroProvider.notifier).start();
-                          Navigator.of(context).pushNamed(
-                            AppRoutes.studyPath,
-                            arguments: {"tab": 0},
-                          );
+                          final controller = TabControllerProvider.maybeOf(context);
+                          if (controller != null) {
+                            controller.animateToTab(0);
+                          } else {
+                            Navigator.of(context).pushReplacementNamed(
+                              AppRoutes.studyPath,
+                              arguments: {"tab": 0},
+                            );
+                          }
                         },
                       ),
                       IconButton(

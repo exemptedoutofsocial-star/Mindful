@@ -86,7 +86,7 @@ class TabDashboard extends ConsumerWidget {
 
               /// Parental controls
               DefaultListTile(
-                position: ItemPosition.bottom,
+                position: ItemPosition.mid,
                 leadingIcon: FluentIcons.shield_keyhole_20_regular,
                 titleText: context.locale.parental_controls_tab_title,
                 subtitleText: context.locale.parental_controls_tile_subtitle,
@@ -94,6 +94,19 @@ class TabDashboard extends ConsumerWidget {
                 trailing: const Icon(FluentIcons.chevron_right_20_regular),
                 onPressed: () => Navigator.of(context)
                     .pushNamed(AppRoutes.parentalControlsPath),
+              ),
+
+              /// Study Hub (Pomodoro, Offline Learning, Study Filters, Anki, To-Do)
+              DefaultListTile(
+                position: ItemPosition.bottom,
+                leadingIcon: FluentIcons.book_open_20_regular,
+                titleText: "Study Hub (Pro)",
+                subtitleText:
+                    "Pomodoro, Offline Lockout, YouTube/Chrome/IG Study, Anki & To-Do.",
+                color: Theme.of(context).colorScheme.primaryContainer,
+                trailing: const Icon(FluentIcons.chevron_right_20_regular),
+                onPressed: () => Navigator.of(context)
+                    .pushNamed(AppRoutes.studyPath, arguments: {"tab": 0}),
               ),
 
               /// Restrictions
@@ -174,17 +187,15 @@ class TabDashboard extends ConsumerWidget {
         /// Productivity
         const ContentSectionHeader(title: "Productivity"),
 
-        /// Habits
+        /// Offline Learning Lockout
         DefaultListTile(
           position: ItemPosition.top,
-          leadingIcon: FluentIcons.drink_coffee_20_regular,
-          titleText: "Habits",
-          subtitleText: "Build better habits and track them.",
+          leadingIcon: FluentIcons.lock_closed_20_regular,
+          titleText: "Offline Learning",
+          subtitleText: "Timed lockout with study-app dock & Auto-DND.",
           trailing: const Icon(FluentIcons.chevron_right_20_regular),
-          onPressed: () => context.showSnackAlert(
-            "Coming soon...",
-            icon: FluentIcons.info_20_filled,
-          ),
+          onPressed: () => Navigator.of(context)
+              .pushNamed(AppRoutes.studyPath, arguments: {"tab": 1}),
         ),
 
         /// Tasks and todos
@@ -192,25 +203,21 @@ class TabDashboard extends ConsumerWidget {
           position: ItemPosition.mid,
           leadingIcon: FluentIcons.reading_list_20_regular,
           titleText: "Tasks and todos",
-          subtitleText: "Plan your future with tasks and todos.",
+          subtitleText: "Plan your day and start focus straight from tasks.",
           trailing: const Icon(FluentIcons.chevron_right_20_regular),
-          onPressed: () => context.showSnackAlert(
-            "Coming soon...",
-            icon: FluentIcons.info_20_filled,
-          ),
+          onPressed: () => Navigator.of(context)
+              .pushNamed(AppRoutes.studyPath, arguments: {"tab": 4}),
         ),
 
-        /// Notes & lists
+        /// Morning Planner & Anki
         DefaultListTile(
           position: ItemPosition.bottom,
-          leadingIcon: FluentIcons.note_20_regular,
-          titleText: "Notes and lists",
-          subtitleText: "Capture thoughts, checklists, or ideas.",
+          leadingIcon: FluentIcons.weather_sunny_20_regular,
+          titleText: "Morning Planner & Anki",
+          subtitleText: "Daily prompt and mandatory Anki deck unlock.",
           trailing: const Icon(FluentIcons.chevron_right_20_regular),
-          onPressed: () => context.showSnackAlert(
-            "Coming soon...",
-            icon: FluentIcons.info_20_filled,
-          ),
+          onPressed: () => Navigator.of(context)
+              .pushNamed(AppRoutes.studyPath, arguments: {"tab": 3}),
         ),
       ];
 }

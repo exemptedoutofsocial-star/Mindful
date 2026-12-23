@@ -54,9 +54,17 @@ class NavigationService {
       },
     );
 
-    /// Fetch initial deep link
+    /// Fetch initial deep link (handle cold-start routes reliably)
     final initialUri = await _appLinks.getInitialLink();
     if (initialUri == null) {
+      await _goToRoute(AppRoutes.homePath, replaceCurrent: true);
+    } else if (AppRoutes.routes.keys.contains(initialUri.path)) {
+      await _goToRoute(
+        initialUri.path,
+        parameters: initialUri.queryParameters,
+        replaceCurrent: true,
+      );
+    } else {
       await _goToRoute(AppRoutes.homePath, replaceCurrent: true);
     }
 

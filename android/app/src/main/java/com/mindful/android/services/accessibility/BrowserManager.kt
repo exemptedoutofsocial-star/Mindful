@@ -39,10 +39,16 @@ class BrowserManager(
         isFocusWorkActive: Boolean = false,
     ) {
         val isIncognito = isIncognitoWindow(node, packageName)
+        val isOmniboxOpen = runCatching {
+            node.findAccessibilityNodeInfosByViewId("$packageName:id/omnibox_suggestions_dropdown")
+                .isNotEmpty()
+        }.getOrDefault(false)
         var url = extractBrowserUrl(node, packageName)
 
         // Chrome Study Allowlist runs BEFORE returning on blank/unreadable URLs
-        if (studyContentManager.checkChromeStudyAllowlist(
+        // Skip blocking while the user is actively typing in the omnibox suggestions dropdown
+        if (!isOmniboxOpen &&
+            studyContentManager.checkChromeStudyAllowlist(
                 extractedUrl = url,
                 isIncognito = isIncognito,
                 isFocusActive = isFocusWorkActive,

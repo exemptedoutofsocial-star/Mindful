@@ -40,25 +40,34 @@ class MorningPlannerReceiver : BroadcastReceiver() {
         if (studyConfig.morningAnkiMandatory &&
             SharedPrefsHelper.getSetAnkiUnlockedDateKey(context, null) != todayKey
         ) {
-            val due = AnkiHelper.getDueCountForDeck(
-                context,
-                studyConfig.morningAnkiDeckId,
-                studyConfig.morningAnkiDeckName,
-            )
-            SharedPrefsHelper.getSetAnkiLastDueCount(context, due)
-            if (due != 0) {
-                SharedPrefsHelper.setMorningAnkiLockActive(context, true)
-                body = if (due > 0) {
-                    "Complete your Anki deck ($due due cards) to unlock your device."
+            val hasDeckConfigured =
+                studyConfig.morningAnkiDeckId > 0 || studyConfig.morningAnkiDeckName.isNotBlank()
+            if (!hasDeckConfigured) {
+                body = "Morning Anki is enabled, but no deck is selected. Tap to configure."
+            } else {
+                val due = AnkiHelper.getDueCountForDeck(
+                    context,
+                    studyConfig.morningAnkiDeckId,
+                    studyConfig.morningAnkiDeckName,
+                )
+                SharedPrefsHelper.getSetAnkiLastDueCount(context, due)
+                if (due > 0) {
+                    SharedPrefsHelper.setMorningAnkiLockActive(context, true)
+                    body = "Complete your Anki deck ($due due cards) to unlock your device."
+                    val conn = SafeServiceConnection(context, MindfulTrackerService::class.java)
+                    conn.setOnConnectedCallback { service ->
+                        service.getRestrictionManager.refreshStudyConfig()
+                        conn.unBindService()
+                    }
+                    conn.startAndBind()
+                } else if (due == 0) {
+                    SharedPrefsHelper.getSetAnkiUnlockedDateKey(context, todayKey)
+                    SharedPrefsHelper.setMorningAnkiLockActive(context, false)
+                    body = "Your Anki deck is already done today!"
                 } else {
-                    "Open your Morning Planner to complete your Anki step or set up deck access."
+                    // AnkiDroid unavailable or permission missing -> prompt setup instead of soft-locking
+                    body = "Open Morning Planner to grant AnkiDroid access or set up your deck."
                 }
-                val conn = SafeServiceConnection(context, MindfulTrackerService::class.java)
-                conn.setOnConnectedCallback { service ->
-                    service.getRestrictionManager.refreshStudyConfig()
-                    conn.unBindService()
-                }
-                conn.startAndBind()
             }
         }
 

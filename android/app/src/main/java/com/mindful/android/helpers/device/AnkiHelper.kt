@@ -1,10 +1,12 @@
 package com.mindful.android.helpers.device
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.mindful.android.AppConstants
 
@@ -53,6 +55,25 @@ object AnkiHelper {
     fun hasAnkiPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, ANKI_PERMISSION) ==
             PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Triggers Android's runtime permission prompt for AnkiDroid's dangerous
+     * `READ_WRITE_DATABASE` permission.
+     */
+    fun requestAnkiPermission(activity: Activity): Boolean {
+        if (hasAnkiPermission(activity)) return true
+        return try {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(ANKI_PERMISSION),
+                9041,
+            )
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "requestAnkiPermission: Failed to request permission", e)
+            false
+        }
+    }
 
     /**
      * Queries AnkiDroid for available decks and their remaining due counts.

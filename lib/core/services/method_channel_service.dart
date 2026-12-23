@@ -501,6 +501,16 @@ class MethodChannelService {
   Future<bool> openAnkiDeck(int deckId) async =>
       await _methodChannel.invokeMethod<bool>('openAnkiDeck', deckId) ?? false;
 
+  Future<bool> requestAnkiPermission() async =>
+      await _methodChannel.invokeMethod<bool>('requestAnkiPermission') ?? false;
+
+  Future<Map<String, String>> getStudyVariantStatuses() async {
+    final raw = await _methodChannel
+        .invokeMapMethod<String, dynamic>('getStudyVariantStatuses');
+    if (raw == null) return {};
+    return raw.map((k, v) => MapEntry(k, v?.toString() ?? 'unknown'));
+  }
+
   Future<bool> setMorningAnkiLockActive(bool active) async =>
       await _methodChannel
           .invokeMethod<bool>('setMorningAnkiLockActive', active) ??
