@@ -158,20 +158,25 @@ class ShortsPlatformManager(
         )
 
         // Possible URLs of different short-form content platforms
-        private val mInstaReelUrls = listOf("instagram.com/reels/", "m.instagram.com/reels/")
-        private val mInstaExploreUrls = listOf("instagram.com/explore/", "m.instagram.com/explore/")
+        private val mInstaReelUrls = listOf(
+            "instagram.com/reels",
+            "instagram.com/reel/",
+        )
+        private val mInstaExploreUrls = listOf(
+            "instagram.com/explore",
+        )
 
-        private val mYtShortUrls = listOf("youtube.com/shorts/", "m.youtube.com/shorts/")
-        private val mFbReelUrls = listOf("facebook.com/reel/", "m.facebook.com/reel/")
+        private val mYtShortUrls = listOf(
+            "youtube.com/shorts",
+        )
+        private val mFbReelUrls = listOf(
+            "facebook.com/reel",
+        )
         private val mSnapSpotlightUrls = listOf(
-            "snapchat.com/spotlight/",
-            "m.snapchat.com/spotlight/",
-            "web.snapchat.com/spotlight/"
+            "snapchat.com/spotlight",
         )
         private val mSnapDiscoverUrls = listOf(
-            "snapchat.com/discover/",
-            "m.snapchat.com/discover/",
-            "web.snapchat.com/discover/"
+            "snapchat.com/discover",
         )
 
         private val mFbNodeTexts = listOf("Add a comment", "कमेंट जोड़ें…")

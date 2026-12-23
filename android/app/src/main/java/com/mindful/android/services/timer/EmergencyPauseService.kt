@@ -61,6 +61,13 @@ class EmergencyPauseService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ServiceBinder.ACTION_START_MINDFUL_SERVICE) {
+            val todayKey = DateTimeUtils.todayDateKey()
+            // Enforce emergency pass quota natively so Dart-only state cannot be bypassed
+            if (!SharedPrefsHelper.consumeEmergencyPass(this, todayKey)) {
+                Log.w(TAG, "onStartCommand: No native emergency passes left for $todayKey")
+                stopSelf()
+                return START_NOT_STICKY
+            }
             startEmergencyTimer()
             return START_STICKY
         }

@@ -13,6 +13,7 @@ import 'package:mindful/core/database/adapters/time_of_day_adapter.dart';
 import 'package:mindful/core/database/app_database.dart';
 import 'package:mindful/core/extensions/ext_date_time.dart';
 import 'package:mindful/core/services/drift_db_service.dart';
+import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/core/utils/default_models_utils.dart';
 
 /// A Riverpod state notifier provider that manages [ParentalControls]
@@ -42,11 +43,21 @@ class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
   Future<ParentalControls> init() async {
     final dao = DriftDbService.instance.driftDb.uniqueRecordsDao;
     state = await dao.loadParentalControls();
+    await MethodChannelService.instance.updateInvincibleModeState(
+      isOn: state.isInvincibleModeOn,
+      windowStartTod: state.invincibleWindowTime.toMinutes,
+    );
 
-    /// Listen to provider and save changes to Isar database
+    /// Listen to provider and save changes to database + sync native Invincible Mode
     addListener(
       fireImmediately: false,
-      (state) => dao.saveParentalControls(state),
+      (state) {
+        dao.saveParentalControls(state);
+        MethodChannelService.instance.updateInvincibleModeState(
+          isOn: state.isInvincibleModeOn,
+          windowStartTod: state.invincibleWindowTime.toMinutes,
+        );
+      },
     );
 
     return state;

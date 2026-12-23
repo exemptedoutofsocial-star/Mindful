@@ -30,18 +30,34 @@ object AppConstants {
     const val FOCUS_SESSION_SERVICE_NOTIFICATION_ID: Int = 104
     const val BEDTIME_ROUTINE_NOTIFICATION_ID: Int = 105
     const val NOTIFICATION_BATCH_SCHEDULE_NOTIFICATION_ID: Int = 106
+    const val OFFLINE_LEARNING_NOTIFICATION_ID: Int = 107
+    const val MORNING_PLANNER_NOTIFICATION_ID: Int = 108
 
     const val SETTINGS_PACKAGE: String = "com.android.settings"
     const val SYSTEM_UI_PACKAGE: String = "com.android.systemui"
 
+    // Common OEM Settings packages for tamper protection
+    val SETTINGS_PACKAGES: Set<String> = setOf(
+        "com.android.settings",
+        "com.samsung.android.settings",
+        "com.miui.securitycenter",
+        "com.coloros.safecenter",
+        "com.oplus.safecenter",
+        "com.vivo.permissionmanager",
+        "com.huawei.systemmanager",
+        "com.oneplus.security",
+    )
+
     // Platforms package names
     const val SYSTEM_SETTINGS_PACKAGE: String = "com.android.settings"
     const val INSTAGRAM_PACKAGE: String = "com.instagram.android"
+    const val INSTAGRAM_BASEL_PACKAGE: String = "com.instagram.basel"
     const val YOUTUBE_PACKAGE: String = "com.google.android.youtube"
     const val YOUTUBE_CLIENT_PACKAGE_SUFFIX: String = ".android.youtube"
     const val SNAPCHAT_PACKAGE: String = "com.snapchat.android"
     const val FACEBOOK_PACKAGE: String = "com.facebook.katana"
     const val REDDIT_PACKAGE: String = "com.reddit.frontpage"
+    const val ANKIDROID_PACKAGE: String = "com.ichi2.anki"
 
     // Static const
     /**

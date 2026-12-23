@@ -142,6 +142,9 @@ class MindfulVpnService : VpnService() {
                     val builder = this@MindfulVpnService.Builder()
                     builder.addAddress("192.168.0.0", 24)
                     builder.addRoute("0.0.0.0", 0)
+                    // Block IPv6 traffic as well so apps cannot bypass the IPv4 sinkhole
+                    builder.addAddress("fd00::1", 64)
+                    builder.addRoute("::", 0)
 
                     // Add blocked app's packages
                     for (packageName in mBlockedApps) {

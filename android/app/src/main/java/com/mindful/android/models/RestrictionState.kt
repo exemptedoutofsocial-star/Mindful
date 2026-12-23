@@ -22,4 +22,13 @@ data class RestrictionState(
 
     /** The type of reminder to show during app usage **/
     val reminderType: ReminderType = ReminderType.NONE,
+
+    /** Optional human-readable detail explaining why this restriction triggered **/
+    val detail: String? = null,
+
+    /** Optional action button label shown on the blocking overlay **/
+    val actionLabel: String? = null,
+
+    /** Optional Mindful deep-link URI or action identifier **/
+    val actionUri: String? = null,
 )

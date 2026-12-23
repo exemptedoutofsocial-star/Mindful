@@ -22,6 +22,7 @@ import 'package:mindful/ui/screens/restriction_groups/restriction_groups_screen.
 import 'package:mindful/ui/screens/settings/settings_screen.dart';
 import 'package:mindful/ui/screens/shorts_blocking/shorts_blocking_screen.dart';
 import 'package:mindful/ui/screens/notifications/notifications_screen.dart';
+import 'package:mindful/ui/screens/study/study_hub_screen.dart';
 import 'package:mindful/ui/screens/websites_blocking/websites_blocking_screen.dart';
 import 'package:mindful/ui/splash_screen.dart';
 
@@ -42,6 +43,7 @@ class AppRoutes {
 
   static const String appDashboardPath = '/appDashboard';
   static const String notificationsPath = '/notifications';
+  static const String studyPath = '/study';
 
   static final Map<String, Widget Function(BuildContext)> routes = {
     /// Root
@@ -97,6 +99,11 @@ class AppRoutes {
           initialUsageType:
               UsageType.values[(context.resolveParam<int>("usageType") ?? 0) % 2],
           selectedDay: context.resolveParam<DateTime>("day"),
+        ),
+
+    /// Study Hub (Pomodoro, Offline Learning, Study Filters, Morning Anki, Daily To-Do)
+    studyPath: (context) => StudyHubScreen(
+          initialTabIndex: context.resolveParam<int>("tab"),
         ),
   };
 }

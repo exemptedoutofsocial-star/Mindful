@@ -77,8 +77,14 @@ class MidnightResetReceiver : BroadcastReceiver() {
 
         override fun doWork(): Result {
             try {
+                // Clear clock skew flag at genuine midnight reset
+                SharedPrefsHelper.setClockSkewDetected(context, false)
+
                 // Let tracking service know about midnight reset
-                mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService -> service.onMidnightReset() }
+                mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->
+                    service.onMidnightReset()
+                    mTrackerServiceConn.unBindService()
+                }
                 mTrackerServiceConn.bindService()
 
                 // Let accessibility service know about midnight reset
@@ -100,8 +106,7 @@ class MidnightResetReceiver : BroadcastReceiver() {
                 SharedPrefsHelper.insertCrashLogToPrefs(context, e)
                 return Result.failure()
             } finally {
-                // Unbind service and schedule task for the next day
-                mTrackerServiceConn.unBindService()
+                // Schedule task for the next day
                 scheduleMidnightResetTask(context, false)
             }
         }

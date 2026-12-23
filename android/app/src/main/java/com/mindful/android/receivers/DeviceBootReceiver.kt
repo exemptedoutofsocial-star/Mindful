@@ -49,8 +49,9 @@ class DeviceBootReceiver : BroadcastReceiver() {
                     // Register channels before starting foreground services
                     NotificationHelper.registerNotificationChannels(context.applicationContext)
 
-                    // Reschedule midnight reset task
+                    // Reschedule midnight reset task and morning planner
                     AlarmTasksSchedulingHelper.scheduleMidnightResetTask(context, false)
+                    AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
 
                     // Queue a one-time work request to execute BootWorker tasks
                     WorkManager.getInstance(context).enqueueUniqueWork(

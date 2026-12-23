@@ -141,4 +141,18 @@ object DateTimeUtils {
         else (totalMinutesAbs / 60).toString() + "h " + totalMinutesAbs % 60 + "m"
         else totalMinutesAbs.toString() + "m"
     }
+
+    /**
+     * Returns today's local date key in YYYY-MM-DD format.
+     */
+    fun todayDateKey(): String {
+        val cal = Calendar.getInstance()
+        return String.format(
+            Locale.ENGLISH,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+        )
+    }
 }

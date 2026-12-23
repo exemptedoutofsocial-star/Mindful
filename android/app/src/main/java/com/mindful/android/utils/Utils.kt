@@ -130,21 +130,27 @@ object Utils {
     }
 
     /**
-     * Parses the host name from a URL string.
+     * Parses and normalizes the host name from a URL string.
+     * Lowercases and strips leading `www.`, `m.`, and `mobile.` prefixes.
      *
      * @param url The URL string to parse.
-     * @return The host name extracted from the URL.
+     * @return The normalized host name extracted from the URL.
      */
     fun parseHostNameFromUrl(url: String): String? {
+        val trimmed = url.trim().lowercase(Locale.ROOT)
+        if (trimmed.isEmpty()) return null
+
+        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+
         // First try using URI class for proper URL parsing
-        runCatching { URI(url).host }
+        runCatching { URI(withScheme).host }
             .onSuccess { host ->
                 host?.let { originalHost ->
-                    return when {
-                        originalHost.startsWith("mobile.") -> originalHost.substring(7)
-                        originalHost.startsWith("m.") -> originalHost.substring(2)
-                        else -> originalHost
-                    }
+                    return normalizeHost(originalHost)
                 }
             }
             .onFailure { e ->
@@ -156,19 +162,55 @@ object Utils {
             }
 
         // Fallback manual parsing
-        return buildString {
-            // Remove common prefixes
-            append(url.removePrefix("https://").removePrefix("http://").removePrefix("www."))
+        val stripped = trimmed
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringBefore(':')
+        return normalizeHost(stripped).takeIf { it.isNotEmpty() }
+    }
 
-            // Handle mobile prefixes
+    /**
+     * Normalizes a hostname by lowercasing and stripping common subdomain prefixes.
+     */
+    fun normalizeHost(rawHost: String): String {
+        var host = rawHost.trim().lowercase(Locale.ROOT).trimEnd('.')
+        var changed = true
+        while (changed) {
+            changed = false
             when {
-                startsWith("mobile.") -> delete(0, 7)
-                startsWith("m.") -> delete(0, 2)
+                host.startsWith("www.") -> {
+                    host = host.removePrefix("www.")
+                    changed = true
+                }
+                host.startsWith("mobile.") -> {
+                    host = host.removePrefix("mobile.")
+                    changed = true
+                }
+                host.startsWith("m.") -> {
+                    host = host.removePrefix("m.")
+                    changed = true
+                }
             }
+        }
+        return host
+    }
 
-            // Trim everything after first slash
-            val slashIndex = indexOf('/')
-            if (slashIndex > 0) setLength(slashIndex)
-        }.takeIf { it.isNotEmpty() }
+    /**
+     * Returns true if [host] matches any entry in [hosts] either exactly or as a subdomain.
+     */
+    fun isHostMatched(host: String, hosts: Collection<String>): Boolean {
+        val normalizedHost = normalizeHost(host)
+        if (normalizedHost.isEmpty()) return false
+        for (entry in hosts) {
+            val normalizedEntry = normalizeHost(entry)
+            if (normalizedEntry.isEmpty()) continue
+            if (normalizedHost == normalizedEntry || normalizedHost.endsWith(".$normalizedEntry")) {
+                return true
+            }
+        }
+        return false
     }
 }

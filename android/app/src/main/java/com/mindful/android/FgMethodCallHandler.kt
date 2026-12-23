@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.VpnService
+import android.os.SystemClock
 import androidx.activity.result.ActivityResultLauncher
 import com.mindful.android.enums.DndWakeLock
 import com.mindful.android.generics.SafeServiceConnection
@@ -12,7 +13,9 @@ import com.mindful.android.generics.ServiceBinder
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.cancelBedtimeRoutineTasks
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.cancelNotificationBatchTask
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleBedtimeRoutineTasks
+import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleNotificationBatchTask
+import com.mindful.android.helpers.device.AnkiHelper
 import com.mindful.android.helpers.device.DeviceAppsHelper.getDeviceAppInfos
 import com.mindful.android.helpers.device.NewActivitiesLaunchHelper
 import com.mindful.android.helpers.device.NotificationHelper
@@ -25,14 +28,17 @@ import com.mindful.android.models.FocusSession
 import com.mindful.android.models.Notification
 import com.mindful.android.models.NotificationSettings
 import com.mindful.android.models.RestrictionGroup
+import com.mindful.android.models.StudyConfig
 import com.mindful.android.services.notification.MindfulNotificationListenerService
 import com.mindful.android.services.timer.EmergencyPauseService
 import com.mindful.android.services.timer.FocusSessionService
 import com.mindful.android.services.tracking.MindfulTrackerService
 import com.mindful.android.services.vpn.MindfulVpnService
 import com.mindful.android.utils.AppUtils
+import com.mindful.android.utils.DateTimeUtils
 import com.mindful.android.utils.JsonUtils
 import com.mindful.android.utils.Utils
+import com.mindful.android.widgets.DailyTodoWidgetProvider
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -428,6 +434,177 @@ class FgMethodCallHandler(
 
             "parseHostFromUrl" -> {
                 result.success(Utils.parseHostNameFromUrl(call.arguments() ?: "") ?: "")
+            }
+
+            // ==============================================================================================================
+            // ============================== STUDY FEATURES (PRO) ==========================================================
+            // ==============================================================================================================
+
+            "getEmergencyPassesLeft" -> {
+                result.success(
+                    SharedPrefsHelper.getEmergencyPassesLeft(context, DateTimeUtils.todayDateKey())
+                )
+            }
+
+            "isClockSkewDetected" -> {
+                result.success(SharedPrefsHelper.isClockSkewDetected(context))
+            }
+
+            "getStudyConfigJson" -> {
+                result.success(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+            }
+
+            "updateStudyConfigJson" -> {
+                val json = call.arguments<String>() ?: "{}"
+                SharedPrefsHelper.getSetStudyConfigJson(context, json)
+                scheduleMorningPlannerIfEnabled(context)
+                val cfg = StudyConfig.fromJson(json)
+                if (trackerServiceConn.isActive) {
+                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                } else if (cfg.scheduledChatEnabled || cfg.morningAnkiMandatory) {
+                    trackerServiceConn.setOnConnectedCallback { service ->
+                        service.getRestrictionManager.refreshStudyConfig()
+                    }
+                    trackerServiceConn.startAndBind()
+                }
+                result.success(true)
+            }
+
+            "getPomodoroStateJson" -> {
+                result.success(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
+            }
+
+            "savePomodoroStateJson" -> {
+                SharedPrefsHelper.getSetPomodoroStateJson(context, call.arguments<String>() ?: "{}")
+                result.success(true)
+            }
+
+            "setPomodoroBreak" -> {
+                val onBreak = call.arguments<Boolean>() ?: false
+                focusServiceConn.service?.setPomodoroBreak(onBreak)
+                result.success(true)
+            }
+
+            "startOfflineLearningLockout" -> {
+                val durationMinutes = call.argument<Int>("durationMinutes") ?: 30
+                val allowlist = JsonUtils.parseStringSet(
+                    call.argument<String>("allowlistJson") ?: "[]"
+                )
+                val durationMs = durationMinutes.coerceAtLeast(1) * 60_000L
+                val endWall = System.currentTimeMillis() + durationMs
+                val endElapsed = SystemClock.elapsedRealtime() + durationMs
+                SharedPrefsHelper.setOfflineLearningLockout(context, endWall, endElapsed, allowlist)
+                if (trackerServiceConn.isActive) {
+                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                    trackerServiceConn.service?.getLaunchTrackingManager?.reInvokeLastLaunchEvent()
+                } else {
+                    trackerServiceConn.setOnConnectedCallback { service ->
+                        service.getRestrictionManager.refreshStudyConfig()
+                    }
+                    trackerServiceConn.startAndBind()
+                }
+                result.success(mapOf("endWallMs" to endWall, "endElapsedMs" to endElapsed))
+            }
+
+            "stopOfflineLearningLockout" -> {
+                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
+                    result.success(false)
+                    return
+                }
+                SharedPrefsHelper.clearOfflineLearningLockout(context)
+                trackerServiceConn.service?.let { tracker ->
+                    tracker.getRestrictionManager.refreshStudyConfig()
+                    tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()
+                }
+                result.success(true)
+            }
+
+            "getOfflineLearningStatus" -> {
+                val endElapsed = SharedPrefsHelper.getOfflineLearningEndElapsedMs(context)
+                val endWall = SharedPrefsHelper.getOfflineLearningEndWallMs(context)
+                val remainingMs = when {
+                    endElapsed > 0L -> (endElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    endWall > 0L -> (endWall - System.currentTimeMillis()).coerceAtLeast(0L)
+                    else -> 0L
+                }
+                if (remainingMs == 0L && (endElapsed > 0L || endWall > 0L)) {
+                    SharedPrefsHelper.clearOfflineLearningLockout(context)
+                }
+                result.success(
+                    mapOf(
+                        "isActive" to (remainingMs > 0L),
+                        "remainingSeconds" to (remainingMs / 1000L).toInt(),
+                        "allowlist" to SharedPrefsHelper.getOfflineLearningAllowlist(context).toList(),
+                    )
+                )
+            }
+
+            "getAnkiStatus" -> {
+                result.success(AnkiHelper.getStatus(context).toMap())
+            }
+
+            "getAnkiDueCount" -> {
+                val deckId = (call.argument<Number>("deckId"))?.toLong() ?: -1L
+                val deckName = call.argument<String>("deckName") ?: ""
+                val due = AnkiHelper.getDueCountForDeck(context, deckId, deckName)
+                SharedPrefsHelper.getSetAnkiLastDueCount(context, due)
+                if (due == 0) {
+                    SharedPrefsHelper.getSetAnkiUnlockedDateKey(
+                        context,
+                        DateTimeUtils.todayDateKey()
+                    )
+                    SharedPrefsHelper.setMorningAnkiLockActive(context, false)
+                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                }
+                result.success(due)
+            }
+
+            "openAnkiDeck" -> {
+                val deckId = (call.arguments<Number>())?.toLong() ?: -1L
+                result.success(AnkiHelper.openAnkiDeck(context, deckId))
+            }
+
+            "setMorningAnkiLockActive" -> {
+                val active = call.arguments<Boolean>() ?: false
+                if (!active && SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
+                    result.success(false)
+                    return
+                }
+                SharedPrefsHelper.setMorningAnkiLockActive(context, active)
+                if (active) {
+                    if (trackerServiceConn.isActive) {
+                        trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                    } else {
+                        trackerServiceConn.setOnConnectedCallback { service ->
+                            service.getRestrictionManager.refreshStudyConfig()
+                        }
+                        trackerServiceConn.startAndBind()
+                    }
+                } else {
+                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                }
+                result.success(true)
+            }
+
+            "updateInvincibleModeState" -> {
+                val isOn = call.argument<Boolean>("isOn") ?: false
+                val windowStartTod = call.argument<Int>("windowStartTod") ?: 0
+                SharedPrefsHelper.setInvincibleMode(context, isOn, windowStartTod)
+                result.success(true)
+            }
+
+            "isMorningAnkiLockActive" -> {
+                result.success(SharedPrefsHelper.isMorningAnkiLockActive(context))
+            }
+
+            "getDailyTodosJson" -> {
+                result.success(SharedPrefsHelper.getSetDailyTodosJson(context, null))
+            }
+
+            "saveDailyTodosJson" -> {
+                SharedPrefsHelper.getSetDailyTodosJson(context, call.arguments<String>() ?: "[]")
+                DailyTodoWidgetProvider.refreshAll(context)
+                result.success(true)
             }
 
             else -> result.notImplemented()

@@ -108,9 +108,6 @@ class BedtimeRoutineReceiver : BroadcastReceiver() {
                 Log.e(TAG, "doWork: Error during work execution", e)
                 SharedPrefsHelper.insertCrashLogToPrefs(context, e)
                 return Result.failure()
-            } finally {
-                // Unbind service
-                trackerServiceConn.unBindService()
             }
         }
 
@@ -121,6 +118,7 @@ class BedtimeRoutineReceiver : BroadcastReceiver() {
                     getRestrictionManager.updateBedtimeApps(bedtimeSchedule.distractingApps)
                     getLaunchTrackingManager.detectActiveAppForBedtime()
                 }
+                trackerServiceConn.unBindService()
             }
             trackerServiceConn.startAndBind()
 
@@ -135,9 +133,8 @@ class BedtimeRoutineReceiver : BroadcastReceiver() {
 
         private fun stopBedtimeRoutine() {
             trackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->
-                service.getRestrictionManager.updateBedtimeApps(
-                    null
-                )
+                service.getRestrictionManager.updateBedtimeApps(null)
+                trackerServiceConn.unBindService()
             }
             trackerServiceConn.bindService()
 

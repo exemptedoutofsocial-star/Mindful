@@ -37,30 +37,28 @@ class ParentalControlsScreen extends ConsumerWidget {
     bool isAccessProtected,
   ) async {
     try {
-      if (!isAccessProtected) {
-        final isAuthenticated = await AuthService.instance.authenticate();
+      // Require biometric/device auth for BOTH enabling and disabling Protected Access
+      final isAuthenticated = await AuthService.instance.authenticate();
 
-        /// Return if not mounted
-        if (!context.mounted) return;
+      /// Return if not mounted
+      if (!context.mounted) return;
 
-        /// If no locks available
-        if (isAuthenticated == null) {
-          context.showSnackAlert(
-            context.locale.protected_access_no_lock_snack_alert,
-            icon: FluentIcons.fingerprint_20_filled,
-          );
-          return;
-        }
+      /// If no locks available
+      if (isAuthenticated == null) {
+        context.showSnackAlert(
+          context.locale.protected_access_no_lock_snack_alert,
+          icon: FluentIcons.fingerprint_20_filled,
+        );
+        return;
+      }
 
-        /// If aborted the auth
-        if (!isAuthenticated) {
-          context.showSnackAlert(
-            context.locale.protected_access_failed_lock_snack_alert,
-            icon: FluentIcons.fingerprint_20_filled,
-          );
-
-          return;
-        }
+      /// If aborted the auth
+      if (!isAuthenticated) {
+        context.showSnackAlert(
+          context.locale.protected_access_failed_lock_snack_alert,
+          icon: FluentIcons.fingerprint_20_filled,
+        );
+        return;
       }
 
       ref.read(parentalControlsProvider.notifier).switchProtectedAccess();

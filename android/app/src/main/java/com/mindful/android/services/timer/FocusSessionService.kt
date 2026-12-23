@@ -26,6 +26,7 @@ import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.device.NotificationHelper.FOCUS_CHANNEL_ID
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.models.FocusSession
+import com.mindful.android.services.accessibility.MindfulAccessibilityService
 import com.mindful.android.services.quickTiles.FocusQuickTileService
 import com.mindful.android.services.tracking.MindfulTrackerService
 import com.mindful.android.utils.AppUtils
@@ -79,7 +80,9 @@ class FocusSessionService : Service() {
             )
 
             /// Start and bind tracking service
+            MindfulAccessibilityService.isFocusWorkPhaseActive = true
             mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->
+                service.getRestrictionManager.setFocusOnBreak(false)
                 service.getRestrictionManager.updateFocusedApps(
                     focusSession.distractingApps
                 )
@@ -158,6 +161,19 @@ class FocusSessionService : Service() {
         )
     }
 
+    /**
+     * Toggles Pomodoro break state: relaxes session-level app blocking and Chrome Study Allowlist
+     * while preserving independent daily limits, launch limits, bedtime, and offline lockout.
+     */
+    fun setPomodoroBreak(onBreak: Boolean) {
+        MindfulAccessibilityService.isFocusWorkPhaseActive = !onBreak
+        mTrackerServiceConn.service?.let { tracker ->
+            tracker.getRestrictionManager.setFocusOnBreak(onBreak)
+            tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()
+        }
+        Log.d(TAG, "setPomodoroBreak: onBreak=$onBreak")
+    }
+
 
     fun giveUpOrStopFocusSession(isTheSessionSuccessful: Boolean) {
         if (session?.toggleDnd == true) {
@@ -174,6 +190,8 @@ class FocusSessionService : Service() {
 
 
     override fun onDestroy() {
+        MindfulAccessibilityService.isFocusWorkPhaseActive = false
+        mTrackerServiceConn.service?.getRestrictionManager?.setFocusOnBreak(false)
         mTrackerServiceConn.service?.getRestrictionManager?.updateFocusedApps(null)
         mTrackerServiceConn.unBindService()
         stopForeground(STOP_FOREGROUND_REMOVE)

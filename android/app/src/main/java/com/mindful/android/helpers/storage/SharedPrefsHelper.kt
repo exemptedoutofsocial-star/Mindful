@@ -37,6 +37,24 @@ object SharedPrefsHelper {
     private var mListenablePrefs: SharedPreferences? = null
     private const val LISTENABLE_PREFS_BOX = "UniquePrefs"
     const val PREF_KEY_WELLBEING_SETTINGS: String = "wellBeingSettings"
+    const val PREF_KEY_STUDY_CONFIG: String = "studyConfigJson"
+    const val PREF_KEY_POMODORO_STATE: String = "pomodoroStateJson"
+    const val PREF_KEY_DAILY_TODOS: String = "dailyTodosJson"
+
+    private const val PREF_KEY_LAUNCH_COUNTS_DATE = "launchCountsDate"
+    private const val PREF_KEY_LAUNCH_COUNTS_MAP = "launchCountsMap"
+    private const val PREF_KEY_EMERGENCY_DATE = "emergencyDate"
+    private const val PREF_KEY_EMERGENCY_LEFT = "emergencyPassesLeft"
+    private const val PREF_KEY_OFFLINE_END_WALL = "offlineLearningEndWallMs"
+    private const val PREF_KEY_OFFLINE_END_ELAPSED = "offlineLearningEndElapsedMs"
+    private const val PREF_KEY_OFFLINE_ALLOWLIST = "offlineLearningAllowlist"
+    private const val PREF_KEY_CLOCK_SKEW_DETECTED = "clockSkewDetected"
+    private const val PREF_KEY_ANKI_LOCK_DATE = "ankiUnlockedDateKey"
+    private const val PREF_KEY_ANKI_LOCK_ACTIVE = "ankiLockActive"
+    private const val PREF_KEY_ANKI_LAST_DUE_COUNT = "ankiLastDueCount"
+    private const val PREF_KEY_INVINCIBLE_ON = "invincibleModeOn"
+    private const val PREF_KEY_INVINCIBLE_WINDOW_TOD = "invincibleWindowTod"
+    const val DEFAULT_DAILY_EMERGENCY_PASSES = 3
 
     private var mCrashLogPrefs: SharedPreferences? = null
     private const val CRASH_LOG_PREFS_BOX = "CrashLogPrefs"
@@ -243,5 +261,200 @@ object SharedPrefsHelper {
     fun clearCrashLogs(context: Context) {
         checkAndInitializeCrashLogPrefs(context)
         mCrashLogPrefs!!.edit().putString(PREF_KEY_CRASH_LOGS, "[]").apply()
+    }
+
+    // ==================== PERSISTENT LAUNCH COUNTS ====================
+
+    fun loadAppsLaunchCount(context: Context, todayKey: String): HashMap<String, Int> {
+        checkAndInitializeUniquePrefs(context)
+        val savedDate = mUniquePrefs!!.getString(PREF_KEY_LAUNCH_COUNTS_DATE, "")
+        if (savedDate != todayKey) {
+            mUniquePrefs!!.edit()
+                .putString(PREF_KEY_LAUNCH_COUNTS_DATE, todayKey)
+                .putString(PREF_KEY_LAUNCH_COUNTS_MAP, "{}")
+                .apply()
+            return HashMap()
+        }
+        val raw = mUniquePrefs!!.getString(PREF_KEY_LAUNCH_COUNTS_MAP, "{}") ?: "{}"
+        val map = HashMap<String, Int>()
+        runCatching {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                map[k] = obj.optInt(k, 0)
+            }
+        }
+        return map
+    }
+
+    fun saveAppsLaunchCount(context: Context, todayKey: String, counts: Map<String, Int>) {
+        checkAndInitializeUniquePrefs(context)
+        val obj = JSONObject()
+        counts.forEach { (k, v) -> obj.put(k, v) }
+        mUniquePrefs!!.edit()
+            .putString(PREF_KEY_LAUNCH_COUNTS_DATE, todayKey)
+            .putString(PREF_KEY_LAUNCH_COUNTS_MAP, obj.toString())
+            .apply()
+    }
+
+    // ==================== NATIVE EMERGENCY PASS QUOTA ====================
+
+    fun getEmergencyPassesLeft(context: Context, todayKey: String): Int {
+        checkAndInitializeUniquePrefs(context)
+        val savedDate = mUniquePrefs!!.getString(PREF_KEY_EMERGENCY_DATE, "")
+        // Prevent clock-forward/backward reset abuse if skew was flagged
+        val skewFlag = mUniquePrefs!!.getBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, false)
+        if (savedDate != todayKey && !skewFlag) {
+            mUniquePrefs!!.edit()
+                .putString(PREF_KEY_EMERGENCY_DATE, todayKey)
+                .putInt(PREF_KEY_EMERGENCY_LEFT, DEFAULT_DAILY_EMERGENCY_PASSES)
+                .apply()
+            return DEFAULT_DAILY_EMERGENCY_PASSES
+        }
+        return mUniquePrefs!!.getInt(PREF_KEY_EMERGENCY_LEFT, DEFAULT_DAILY_EMERGENCY_PASSES)
+    }
+
+    fun consumeEmergencyPass(context: Context, todayKey: String): Boolean {
+        val left = getEmergencyPassesLeft(context, todayKey)
+        if (left <= 0) return false
+        mUniquePrefs!!.edit()
+            .putString(PREF_KEY_EMERGENCY_DATE, todayKey)
+            .putInt(PREF_KEY_EMERGENCY_LEFT, left - 1)
+            .apply()
+        return true
+    }
+
+    fun setClockSkewDetected(context: Context, detected: Boolean) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit().putBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, detected).apply()
+    }
+
+    fun isClockSkewDetected(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, false)
+    }
+
+    // ==================== STUDY FEATURES & POMODORO ====================
+
+    fun getSetStudyConfigJson(context: Context, json: String?): String {
+        checkAndInitializeListenablePrefs(context)
+        if (json == null) {
+            return mListenablePrefs!!.getString(PREF_KEY_STUDY_CONFIG, "{}") ?: "{}"
+        }
+        mListenablePrefs!!.edit().putString(PREF_KEY_STUDY_CONFIG, json).apply()
+        return json
+    }
+
+    fun getSetPomodoroStateJson(context: Context, json: String?): String {
+        checkAndInitializeListenablePrefs(context)
+        if (json == null) {
+            return mListenablePrefs!!.getString(PREF_KEY_POMODORO_STATE, "{}") ?: "{}"
+        }
+        mListenablePrefs!!.edit().putString(PREF_KEY_POMODORO_STATE, json).apply()
+        return json
+    }
+
+    // ==================== OFFLINE LEARNING LOCKOUT ====================
+
+    fun setOfflineLearningLockout(
+        context: Context,
+        endWallMs: Long,
+        endElapsedMs: Long,
+        allowlist: Set<String>,
+    ) {
+        checkAndInitializeUniquePrefs(context)
+        val arr = JSONArray()
+        allowlist.forEach { arr.put(it) }
+        mUniquePrefs!!.edit()
+            .putLong(PREF_KEY_OFFLINE_END_WALL, endWallMs)
+            .putLong(PREF_KEY_OFFLINE_END_ELAPSED, endElapsedMs)
+            .putString(PREF_KEY_OFFLINE_ALLOWLIST, arr.toString())
+            .apply()
+    }
+
+    fun clearOfflineLearningLockout(context: Context) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putLong(PREF_KEY_OFFLINE_END_WALL, 0L)
+            .putLong(PREF_KEY_OFFLINE_END_ELAPSED, 0L)
+            .apply()
+    }
+
+    fun getOfflineLearningEndWallMs(context: Context): Long {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getLong(PREF_KEY_OFFLINE_END_WALL, 0L)
+    }
+
+    fun getOfflineLearningEndElapsedMs(context: Context): Long {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getLong(PREF_KEY_OFFLINE_END_ELAPSED, 0L)
+    }
+
+    fun getOfflineLearningAllowlist(context: Context): Set<String> {
+        checkAndInitializeUniquePrefs(context)
+        return JsonUtils.parseStringSet(
+            mUniquePrefs!!.getString(PREF_KEY_OFFLINE_ALLOWLIST, "[]")
+        )
+    }
+
+    // ==================== MORNING PLANNER & ANKI LOCK ====================
+
+    fun setMorningAnkiLockActive(context: Context, active: Boolean) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit().putBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, active).apply()
+    }
+
+    fun isMorningAnkiLockActive(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, false)
+    }
+
+    fun getSetAnkiUnlockedDateKey(context: Context, dateKey: String?): String {
+        checkAndInitializeUniquePrefs(context)
+        if (dateKey != null) {
+            mUniquePrefs!!.edit().putString(PREF_KEY_ANKI_LOCK_DATE, dateKey).apply()
+            return dateKey
+        }
+        return mUniquePrefs!!.getString(PREF_KEY_ANKI_LOCK_DATE, "") ?: ""
+    }
+
+    fun getSetAnkiLastDueCount(context: Context, dueCount: Int?): Int {
+        checkAndInitializeUniquePrefs(context)
+        if (dueCount != null) {
+            mUniquePrefs!!.edit().putInt(PREF_KEY_ANKI_LAST_DUE_COUNT, dueCount).apply()
+            return dueCount
+        }
+        return mUniquePrefs!!.getInt(PREF_KEY_ANKI_LAST_DUE_COUNT, -1)
+    }
+
+    // ==================== DAILY TO-DO ====================
+
+    fun getSetDailyTodosJson(context: Context, json: String?): String {
+        checkAndInitializeListenablePrefs(context)
+        if (json == null) {
+            return mListenablePrefs!!.getString(PREF_KEY_DAILY_TODOS, "[]") ?: "[]"
+        }
+        mListenablePrefs!!.edit().putString(PREF_KEY_DAILY_TODOS, json).apply()
+        return json
+    }
+
+    // ==================== NATIVE INVINCIBLE MODE ====================
+
+    fun setInvincibleMode(context: Context, isOn: Boolean, windowStartTod: Int) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putBoolean(PREF_KEY_INVINCIBLE_ON, isOn)
+            .putInt(PREF_KEY_INVINCIBLE_WINDOW_TOD, windowStartTod)
+            .apply()
+    }
+
+    fun isInvincibleModeRestrictingNow(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        val isOn = mUniquePrefs!!.getBoolean(PREF_KEY_INVINCIBLE_ON, false)
+        if (!isOn) return false
+        val startTod = mUniquePrefs!!.getInt(PREF_KEY_INVINCIBLE_WINDOW_TOD, 0)
+        val endTod = (startTod + 10) % (24 * 60)
+        return com.mindful.android.utils.DateTimeUtils.isTimeOutsideTODs(startTod, endTod)
     }
 }

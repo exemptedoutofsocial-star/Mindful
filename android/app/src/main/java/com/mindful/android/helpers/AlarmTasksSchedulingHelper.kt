@@ -24,9 +24,11 @@ import com.mindful.android.models.NotificationSettings
 import com.mindful.android.receivers.alarm.BedtimeRoutineReceiver
 import com.mindful.android.receivers.alarm.BedtimeRoutineReceiver.Companion.EXTRA_BEDTIME_SETTINGS_JSON
 import com.mindful.android.receivers.alarm.MidnightResetReceiver
+import com.mindful.android.receivers.alarm.MorningPlannerReceiver
 import com.mindful.android.receivers.alarm.NotificationBatchReceiver
 import com.mindful.android.receivers.alarm.NotificationBatchReceiver.Companion.EXTRA_NOTIFICATION_SETTINGS_JSON
-import com.mindful.android.receivers.alarm.NotificationBatchReceiver.NotificationBatchWorker
+import com.mindful.android.helpers.storage.SharedPrefsHelper
+import com.mindful.android.models.StudyConfig
 import com.mindful.android.services.tracking.MindfulTrackerService
 import com.mindful.android.utils.DateTimeUtils.todToTodayCal
 import com.mindful.android.utils.Utils
@@ -41,6 +43,7 @@ object AlarmTasksSchedulingHelper {
     private const val MIDNIGHT_RESET_ALARM_ID = 101
     private const val BEDTIME_ROUTINE_ALARM_ID = 102
     private const val NOTIFICATION_BATCH_ALARM_ID = 103
+    private const val MORNING_PLANNER_ALARM_ID = 104
 
 
     /**
@@ -171,17 +174,15 @@ object AlarmTasksSchedulingHelper {
             ),
         )
 
-        // Let service know
+        // Let service know (unbind only inside callback after update runs)
         runCatching {
             if (Utils.isServiceRunning(context, MindfulTrackerService::class.java)) {
                 val conn = SafeServiceConnection(context, MindfulTrackerService::class.java)
                 conn.setOnConnectedCallback { service ->
-                    service.getRestrictionManager.updateBedtimeApps(
-                        null
-                    )
+                    service.getRestrictionManager.updateBedtimeApps(null)
+                    conn.unBindService()
                 }
                 conn.bindService()
-                conn.unBindService()
             }
         }
         Log.d(TAG, "cancelBedtimeRoutineTasks: Bedtime routine tasks cancelled successfully")
@@ -240,11 +241,42 @@ object AlarmTasksSchedulingHelper {
     fun cancelNotificationBatchTask(context: Context) {
         cancelExactAlarmTasks(
             context = context,
-            receiverClass = NotificationBatchWorker::class.java,
+            receiverClass = NotificationBatchReceiver::class.java,
             requestCode = NOTIFICATION_BATCH_ALARM_ID,
             intentActions = listOf(NotificationBatchReceiver.ACTION_PUSH_BATCH)
         )
         Log.d(TAG, "cancelNotificationBatchTask: Notification batch tasks cancelled successfully")
+    }
+
+    /**
+     * Schedules the daily Morning Planner / Mandatory Anki alarm if enabled in StudyConfig.
+     */
+    fun scheduleMorningPlannerIfEnabled(context: Context) {
+        val studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+        if (!studyConfig.morningPlannerEnabled) {
+            cancelExactAlarmTasks(
+                context = context,
+                receiverClass = MorningPlannerReceiver::class.java,
+                requestCode = MORNING_PLANNER_ALARM_ID,
+                intentActions = listOf(MorningPlannerReceiver.ACTION_MORNING_PLANNER),
+            )
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        var triggerMs = todToTodayCal(studyConfig.morningPlannerTod).timeInMillis
+        if (triggerMs <= now) {
+            triggerMs += AppConstants.ONE_DAY_IN_MS
+        }
+
+        scheduleOrUpdateExactAlarmTask(
+            context = context,
+            receiverClass = MorningPlannerReceiver::class.java,
+            intentAction = MorningPlannerReceiver.ACTION_MORNING_PLANNER,
+            requestCode = MORNING_PLANNER_ALARM_ID,
+            epochTimeMs = triggerMs,
+        )
+        Log.d(TAG, "scheduleMorningPlannerIfEnabled: Scheduled for ${Date(triggerMs)}")
     }
 
     /**
@@ -287,6 +319,14 @@ object AlarmTasksSchedulingHelper {
                     epochTimeMs,
                     pendingIntent
                 )
+            } else {
+                // Fallback to inexact alarm so schedules don't silently break if exact alarm perm is revoked
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    epochTimeMs,
+                    pendingIntent
+                )
+                Log.w(TAG, "Exact alarm permission revoked; scheduled inexact fallback for $intentAction")
             }
         } else {
             alarmManager.setExactAndAllowWhileIdle(

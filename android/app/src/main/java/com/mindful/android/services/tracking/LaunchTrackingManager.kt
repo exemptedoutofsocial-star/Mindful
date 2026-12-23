@@ -48,7 +48,10 @@ class LaunchTrackingManager(
 
     private var lastUsageQueryTimestamp = System.currentTimeMillis()
     private var lastLaunchedApp = ""
-    private var activeApps = mutableListOf<String>()
+    private var activeApps = LinkedHashSet<String>()
+
+    /** Returns a snapshot of all currently visible/resumed packages (split-screen safe). */
+    fun getActiveAppsSnapshot(): Set<String> = synchronized(activeApps) { activeApps.toSet() }
 
     init {
         // Register receivers
@@ -120,23 +123,28 @@ class LaunchTrackingManager(
 
                 val packageName = currentEvent.packageName
                 when (currentEvent.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED,
-                        -> activeApps.add(packageName)
+                    UsageEvents.Event.ACTIVITY_RESUMED ->
+                        synchronized(activeApps) { activeApps.add(packageName) }
 
                     UsageEvents.Event.ACTIVITY_PAUSED,
-                    UsageEvents.Event.ACTIVITY_STOPPED,
-                        -> activeApps.remove(packageName)
+                    UsageEvents.Event.ACTIVITY_STOPPED ->
+                        synchronized(activeApps) { activeApps.remove(packageName) }
 
                     else -> {}
                 }
             }
         }
 
-        activeApps.firstOrNull()?.let {
-            if (lastLaunchedApp == it) return
-            invokeNewAppLaunched(it)
+        // Check every active window so split-screen / multi-window cannot bypass blocks
+        val snapshot = getActiveAppsSnapshot()
+        if (snapshot.isNotEmpty()) {
+            // Prefer the most recently resumed app, but re-evaluate if multiple windows are active
+            val latest = snapshot.last()
+            if (snapshot.size > 1 || lastLaunchedApp != latest) {
+                invokeNewAppLaunched(latest)
+            }
         }
-        Log.d(TAG, "findLaunchedApp: Opened app:$lastLaunchedApp Active apps: $activeApps ")
+        Log.d(TAG, "findLaunchedApp: Opened app:$lastLaunchedApp Active apps: $snapshot ")
     }
 
     /**

@@ -99,9 +99,20 @@ object OverlayBuilder {
         appNameTxt.text = appName
         appIconImg.setImageDrawable(appIcon)
 
-        // Emergency button (Visible only if limit is exhausted)
-        if (state.screenTimeUsed >= state.screenTimeLimit) {
-            val emergencyBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_emergency)
+        // Emergency / Contextual action button
+        val emergencyBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_emergency)
+        if (state.actionUri != null && state.actionLabel != null) {
+            emergencyBtn.visibility = View.VISIBLE
+            emergencyBtn.text = state.actionLabel
+            emergencyBtn.setOnClickListener {
+                ThreadUtils.runOnMainThread {
+                    context.applicationContext.startActivity(
+                        AppUtils.getIntentForMindfulUri(context, state.actionUri)
+                    )
+                    dismissOverlay.invoke()
+                }
+            }
+        } else if (state.screenTimeUsed >= state.screenTimeLimit) {
             emergencyBtn.visibility = View.VISIBLE
             emergencyBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
@@ -121,21 +132,25 @@ object OverlayBuilder {
 
         // Limit type
         val limitType = sheetView.findViewById<TextView>(R.id.overlay_sheet_limit_type)
-        limitType.text = context.getString(
-            when (state.type) {
-                RestrictionType.FOCUS -> R.string.app_paused_restriction_focus_mode
-                RestrictionType.BEDTIME -> R.string.app_paused_restriction_bedtime_mode
-                RestrictionType.LAUNCH_COUNT -> R.string.app_paused_restriction_launch_count
-                RestrictionType.APP_TIMER -> R.string.app_paused_restriction_app_timer
-                RestrictionType.APP_ACTIVE_PERIOD -> R.string.app_paused_restriction_app_active_period
-                RestrictionType.GROUP_TIMER -> R.string.app_paused_restriction_group_timer
-                RestrictionType.GROUP_ACTIVE_PERIOD -> R.string.app_paused_restriction_group_active_period
-            }
-        )
+        limitType.text = when (state.type) {
+            RestrictionType.FOCUS -> context.getString(R.string.app_paused_restriction_focus_mode)
+            RestrictionType.BEDTIME -> context.getString(R.string.app_paused_restriction_bedtime_mode)
+            RestrictionType.LAUNCH_COUNT -> context.getString(R.string.app_paused_restriction_launch_count)
+            RestrictionType.APP_TIMER -> context.getString(R.string.app_paused_restriction_app_timer)
+            RestrictionType.APP_ACTIVE_PERIOD -> context.getString(R.string.app_paused_restriction_app_active_period)
+            RestrictionType.GROUP_TIMER -> context.getString(R.string.app_paused_restriction_group_timer)
+            RestrictionType.GROUP_ACTIVE_PERIOD -> context.getString(R.string.app_paused_restriction_group_active_period)
+            RestrictionType.OFFLINE_LEARNING -> "Offline Learning Lockout"
+            RestrictionType.MORNING_ANKI -> "Morning Anki Required"
+            RestrictionType.SCHEDULED_CHAT -> "Scheduled Chat Window"
+            RestrictionType.YOUTUBE_STUDY -> "YouTube Study Mode"
+            RestrictionType.CHROME_STUDY_ALLOWLIST -> "Chrome Study Allowlist"
+            RestrictionType.INSTAGRAM_DIRECT_ONLY -> "Instagram Direct-Only"
+        }
 
-        // Limit information
+        // Limit information (prefer explicit contextual detail when provided)
         val limitInfo = sheetView.findViewById<TextView>(R.id.overlay_sheet_limit_info)
-        limitInfo.text = getRestrictionInfo(context, state)
+        limitInfo.text = state.detail ?: getRestrictionInfo(context, state)
 
         // Limit progress, and use more layout
         if (state.screenTimeLimit > 0 && state.screenTimeUsed > 0) {
@@ -259,6 +274,24 @@ object OverlayBuilder {
                     R.string.app_paused_reason_group_active_period_over,
                     state.groupName
                 )
+
+            RestrictionType.OFFLINE_LEARNING ->
+                "Offline Learning lockout is active."
+
+            RestrictionType.MORNING_ANKI ->
+                "Complete your Anki deck to unlock this device."
+
+            RestrictionType.SCHEDULED_CHAT ->
+                "This messaging app is only allowed during your scheduled chat window."
+
+            RestrictionType.YOUTUBE_STUDY ->
+                "This channel is not on your YouTube Study allowlist."
+
+            RestrictionType.CHROME_STUDY_ALLOWLIST ->
+                "This website is not on your Chrome Study allowlist."
+
+            RestrictionType.INSTAGRAM_DIRECT_ONLY ->
+                "Instagram Direct-only mode keeps only inbox and threads accessible."
         }
     }
 }

@@ -40,26 +40,33 @@ class OverlayManager(
         context.getSystemService(WINDOW_SERVICE) as WindowManager
 
 
-    /// Animate out the overlay
+    /// Animate out the overlay safely (prevents stale/detached view crashes)
     fun dismissSheetOverlay() {
-        overlays.pollFirst()?.let { sheetOverlay ->
+        while (overlays.isNotEmpty()) {
+            val sheetOverlay = overlays.pollFirst() ?: break
             ThreadUtils.runOnMainThread {
-                // Get views
-                val bg = sheetOverlay.findViewById<View>(R.id.overlay_background)
-                val quote = sheetOverlay.findViewById<View>(R.id.overlay_sheet_quote_panel)
-                val sheet = sheetOverlay.findViewById<LinearLayout>(R.id.overlay_sheet)
+                runCatching {
+                    // Get views
+                    val bg = sheetOverlay.findViewById<View>(R.id.overlay_background)
+                    val quote = sheetOverlay.findViewById<View>(R.id.overlay_sheet_quote_panel)
+                    val sheet = sheetOverlay.findViewById<LinearLayout>(R.id.overlay_sheet)
 
-                // Animate
-                bg.animate().alpha(0f).setDuration(400).start()
-                quote.animate().alpha(0f).setDuration(400).start()
-                sheet.animate()
-                    .translationY(SLIDE_DOWN_END_Y)
-                    .setInterpolator(OvershootInterpolator(1.5f))
-                    .setDuration(500)
-                    .withEndAction {
-                        windowManager.removeView(sheetOverlay)
-                    }
-                    .start()
+                    // Animate
+                    bg.animate().alpha(0f).setDuration(250).start()
+                    quote.animate().alpha(0f).setDuration(250).start()
+                    sheet.animate()
+                        .translationY(SLIDE_DOWN_END_Y)
+                        .setInterpolator(OvershootInterpolator(1.2f))
+                        .setDuration(300)
+                        .withEndAction {
+                            runCatching {
+                                if (sheetOverlay.isAttachedToWindow) {
+                                    windowManager.removeView(sheetOverlay)
+                                }
+                            }
+                        }
+                        .start()
+                }
             }
         }
     }

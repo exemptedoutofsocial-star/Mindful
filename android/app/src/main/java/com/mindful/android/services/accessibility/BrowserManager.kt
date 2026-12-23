@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import androidx.core.net.toUri
 import com.mindful.android.R
+import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.Wellbeing
 import com.mindful.android.utils.NsfwDomains
 import com.mindful.android.utils.NsfwKeywords
@@ -20,41 +21,59 @@ import com.mindful.android.utils.executors.Throttler
 class BrowserManager(
     private val context: Context,
     private val shortsPlatformManager: ShortsPlatformManager,
-    private val blockedContentGoBack: () -> Unit,
+    private val studyContentManager: StudyContentManager,
+    private val blockedContentGoBack: (customAction: Int?, customMessage: String?) -> Unit,
 ) {
     private var mLastRedirectedUrl = ""
     private val throttler: Throttler = Throttler(1000L)
 
 
     /**
-     * Blocks access to websites and short-form content based on current settings.
-     *
-     * @param node        The AccessibilityNodeInfo of the current view.
-     * @param packageName The package name of the app.
+     * Blocks access to websites, short-form content, and non-allowlisted study sites.
      */
     fun blockDistraction(
         packageName: String,
         node: AccessibilityNodeInfo,
         wellbeing: Wellbeing,
+        studyConfig: StudyConfig = StudyConfig(),
+        isFocusWorkActive: Boolean = false,
     ) {
+        val isIncognito = isIncognitoWindow(node, packageName)
         var url = extractBrowserUrl(node, packageName)
+
+        // Chrome Study Allowlist runs BEFORE returning on blank/unreadable URLs
+        if (studyContentManager.checkChromeStudyAllowlist(
+                extractedUrl = url,
+                isIncognito = isIncognito,
+                isFocusActive = isFocusWorkActive,
+                studyConfig = studyConfig,
+                browserPackage = packageName,
+            )
+        ) {
+            return
+        }
 
         // Return if url is empty or does not contain dot or have space this basically means its not url
         if (url.contains(" ") || !url.contains(".")) return
 
-        // Clean google AMP from the url if found (some site can appear in the AMP container with google's amp domain)
-        url = url.replace("google.com/amp/s/amp.", "")
+        // Clean google AMP wrapper prefixes robustly
+        url = url
+            .replace("google.com/amp/s/amp.", "")
+            .replace("google.com/amp/s/", "")
+            .replace("google.com/amp/", "")
 
-        // Block websites
+        // Block websites using normalized subdomain/suffix matching
         val host = Utils.parseHostNameFromUrl(url) ?: return
 
+        val isDomainBlocked =
+            Utils.isHostMatched(host, wellbeing.blockedWebsites) ||
+                Utils.isHostMatched(host, wellbeing.nsfwWebsites) ||
+                isHostInNsfwMap(host)
+
         when {
-            wellbeing.blockedWebsites.contains(host)
-                    || wellbeing.nsfwWebsites.contains(host)
-                    || nsfwDomains[host] ?: false
-                -> {
+            isDomainBlocked -> {
                 Log.d(TAG, "blockDistraction: Blocked website $host opened in $packageName")
-                blockedContentGoBack.invoke()
+                blockedContentGoBack.invoke(null, "Blocked website: $host")
             }
 
             // Block short form content
@@ -63,6 +82,25 @@ class BrowserManager(
             // Activate safe search if NSFW is blocked
             wellbeing.blockNsfwSites -> applySafeSearch(packageName, url, host)
         }
+    }
+
+    private fun isHostInNsfwMap(host: String): Boolean {
+        if (nsfwDomains.isEmpty()) return false
+        var candidate = Utils.normalizeHost(host)
+        while (candidate.contains('.')) {
+            if (nsfwDomains[candidate] == true) return true
+            candidate = candidate.substringAfter('.')
+        }
+        return false
+    }
+
+    private fun isIncognitoWindow(node: AccessibilityNodeInfo, packageName: String): Boolean {
+        return runCatching {
+            node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_icon").isNotEmpty() ||
+                node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_badge").isNotEmpty() ||
+                node.findAccessibilityNodeInfosByText("You've gone incognito").isNotEmpty() ||
+                node.findAccessibilityNodeInfosByText("Incognito tab").isNotEmpty()
+        }.getOrDefault(false)
     }
 
     /**
@@ -168,16 +206,18 @@ class BrowserManager(
          * These are used to retrieve/extract url from the browsers.
          */
         private val urlBarNodeIds = setOf(
-            ":id/url_bar",  // Chrome
+            ":id/url_bar",  // Chrome, Brave, Kiwi, Vivaldi, Edge
             ":id/mozac_browser_toolbar_url_view",  // Firefox
             ":id/url",
             ":id/search",
-            ":id/omnibarTextInput", // Duck duck go
+            ":id/omnibarTextInput", // DuckDuckGo
             ":id/url_field", // Opera
-            ":id/location_bar_edit_text",
+            ":id/location_bar_edit_text", // Samsung Internet
             ":id/addressbarEdit",
             ":id/bro_omnibar_address_title_text",
-            ":id/cbn_tv_title" // Quetta Browser
+            ":id/cbn_tv_title", // Quetta Browser
+            ":id/search_box_text",
+            ":id/address_bar_edit_text",
         )
 
 

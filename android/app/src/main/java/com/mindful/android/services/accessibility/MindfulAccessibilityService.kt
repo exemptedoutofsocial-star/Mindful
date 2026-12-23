@@ -25,15 +25,17 @@ import android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.mindful.android.AppConstants.FACEBOOK_PACKAGE
+import com.mindful.android.AppConstants.INSTAGRAM_BASEL_PACKAGE
 import com.mindful.android.AppConstants.INSTAGRAM_PACKAGE
 import com.mindful.android.AppConstants.REDDIT_PACKAGE
-import com.mindful.android.AppConstants.SETTINGS_PACKAGE
+import com.mindful.android.AppConstants.SETTINGS_PACKAGES
 import com.mindful.android.AppConstants.SNAPCHAT_PACKAGE
 import com.mindful.android.AppConstants.YOUTUBE_PACKAGE
 import com.mindful.android.R
 import com.mindful.android.enums.PlatformFeatures
 import com.mindful.android.helpers.device.PermissionsHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
+import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.Wellbeing
 import com.mindful.android.receivers.DeviceAppsChangedReceiver
 import com.mindful.android.utils.ThreadUtils
@@ -54,6 +56,10 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         const val ACTION_TAMPER_PROTECTION_CHANGED =
             "com.mindful.android.action.tamperProtectionChanged"
 
+        // Updated by FocusSessionService so Chrome Study Allowlist only runs on active work phase
+        @Volatile
+        var isFocusWorkPhaseActive: Boolean = false
+
         // Set of desired events which will be processed
         private val desiredEvents = setOf(
             TYPE_WINDOWS_CHANGED,
@@ -64,6 +70,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         private val browserPackages = mutableSetOf<String>()
         private val shortsPlatformPackages = mutableSetOf<String>()
         private val devicePlatformPackages = mutableSetOf<String>()
+        private val studyInstagramPackages = mutableSetOf<String>()
+        private val studyYoutubePackages = mutableSetOf<String>()
     }
 
 
@@ -75,11 +83,13 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
     // Managers
     private lateinit var shortsPlatformManager: ShortsPlatformManager
+    private lateinit var studyContentManager: StudyContentManager
     private lateinit var browserManager: BrowserManager
     private lateinit var deviceFeaturesManager: DeviceFeaturesManager
     private lateinit var trackingManager: TrackingManager
 
     private var wellbeing = Wellbeing()
+    private var studyConfig = StudyConfig()
 
     override fun onCreate() {
         super.onCreate()
@@ -92,15 +102,21 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             context = this,
             blockedContentGoBack = this::goBackWithToast
         )
+        studyContentManager = StudyContentManager(
+            context = this,
+            onBlocked = { _, detail -> goBackWithToast(customMessage = detail) }
+        )
         browserManager = BrowserManager(
             context = this,
             shortsPlatformManager = shortsPlatformManager,
+            studyContentManager = studyContentManager,
             blockedContentGoBack = this::goBackWithToast
         )
 
         // Register shared prefs listener and load data
         SharedPrefsHelper.registerUnregisterListenerToListenablePrefs(this, true, this)
         wellbeing = SharedPrefsHelper.getSetWellBeingSettings(this, null)
+        studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
 
         // Register listener for install and uninstall events
         deviceAppsChangedReceiver.register(this)
@@ -149,12 +165,23 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     // Broadcast event
                     trackingManager.onNewEvent("${it.packageName}")
 
-                    // Only process if any of the content is blocked
-                    if (shouldBlockContent()) {
+                    // CRITICAL FIX: Always run tamper protection when Device Admin is enabled,
+                    // even if no wellbeing content blocks are configured!
+                    if (eventPackageName in devicePlatformPackages) {
+                        deviceFeaturesManager.blockFeatures(
+                            eventPackageName,
+                            it,
+                            wellbeing.copy()
+                        )
+                    }
+
+                    // Process wellbeing + study content blocking
+                    if (shouldBlockContent() || shouldBlockStudyContent()) {
                         processEventInBackground(
                             packageName = eventPackageName,
                             node = it,
-                            wellBeing = wellbeing.copy()
+                            wellBeing = wellbeing.copy(),
+                            currentStudyConfig = studyConfig.copy(),
                         )
                     }
                 }
@@ -174,17 +201,29 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         packageName: String,
         node: AccessibilityNodeInfo,
         wellBeing: Wellbeing,
+        currentStudyConfig: StudyConfig,
     ) {
         try {
-            when (packageName) {
-                in devicePlatformPackages ->
-                    deviceFeaturesManager.blockFeatures(packageName, node, wellBeing)
+            if (packageName in shortsPlatformPackages) {
+                shortsPlatformManager.blockDistraction(packageName, node, wellBeing)
+            }
 
-                in shortsPlatformPackages ->
-                    shortsPlatformManager.blockDistraction(packageName, node, wellBeing)
+            if (packageName in studyYoutubePackages) {
+                studyContentManager.checkYouTubeStudyMode(node, currentStudyConfig, packageName)
+            }
 
-                in browserPackages ->
-                    browserManager.blockDistraction(packageName, node, wellBeing)
+            if (packageName in studyInstagramPackages) {
+                studyContentManager.checkInstagramDirectOnly(node, currentStudyConfig, packageName)
+            }
+
+            if (packageName in browserPackages) {
+                browserManager.blockDistraction(
+                    packageName = packageName,
+                    node = node,
+                    wellbeing = wellBeing,
+                    studyConfig = currentStudyConfig,
+                    isFocusWorkActive = isFocusWorkPhaseActive,
+                )
             }
 
         } catch (e: Exception) {
@@ -195,6 +234,12 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             )
             SharedPrefsHelper.insertCrashLogToPrefs(this, e)
         }
+    }
+
+    private fun shouldBlockStudyContent(): Boolean {
+        return studyConfig.youtubeStudyEnabled ||
+                studyConfig.instagramDirectOnlyEnabled ||
+                (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive)
     }
 
 
@@ -215,7 +260,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     /**
      * Performs the back action and shows a toast message indicating that the content is blocked.
      */
-    private fun goBackWithToast(customAction: Int? = null) {
+    private fun goBackWithToast(customAction: Int? = null, customMessage: String? = null) {
         throttler.submit {
             ThreadUtils.runOnMainThread {
                 // Perform the back action (can be done on background thread)
@@ -224,7 +269,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 // Post Toast to main thread
                 Toast.makeText(
                     this@MindfulAccessibilityService,
-                    getString(R.string.toast_blocked_content),
+                    customMessage ?: getString(R.string.toast_blocked_content),
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -240,17 +285,31 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             browserPackages.clear()
             devicePlatformPackages.clear()
             shortsPlatformPackages.clear()
+            studyInstagramPackages.clear()
+            studyYoutubePackages.clear()
             val pm = packageManager
 
-            // Check admin and add settings to blocked packages
+            // Check admin and add ALL OEM settings packages for tamper protection
             if (PermissionsHelper.getAndAskAdminPermission(this, false)) {
-                devicePlatformPackages.add(SETTINGS_PACKAGE)
+                devicePlatformPackages.addAll(SETTINGS_PACKAGES)
             }
 
             // Fetch installed browser packages
             val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse("http://www.google.com"))
             pm.queryIntentActivities(browserIntent, PackageManager.MATCH_ALL).forEach {
                 browserPackages.add(it.activityInfo.packageName)
+            }
+
+            // Study mode targets
+            if (studyConfig.instagramDirectOnlyEnabled) {
+                studyInstagramPackages.addAll(studyConfig.instagramDirectPackages)
+            }
+            if (studyConfig.youtubeStudyEnabled) {
+                studyYoutubePackages.add(YOUTUBE_PACKAGE)
+                val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com"))
+                pm.queryIntentActivities(ytIntent, PackageManager.MATCH_ALL)
+                    .filterNot { browserPackages.contains(it.activityInfo.packageName) }
+                    .forEach { studyYoutubePackages.add(it.activityInfo.packageName) }
             }
 
             wellbeing.blockedFeatures.forEach { feature ->
@@ -313,6 +372,10 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             if (key == SharedPrefsHelper.PREF_KEY_WELLBEING_SETTINGS) {
                 Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
                 wellbeing = SharedPrefsHelper.getSetWellBeingSettings(this, null)
+                refreshServiceConfig()
+            } else if (key == SharedPrefsHelper.PREF_KEY_STUDY_CONFIG) {
+                Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
+                studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
                 refreshServiceConfig()
             }
         }

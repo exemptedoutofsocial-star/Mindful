@@ -432,4 +432,98 @@ class MethodChannelService {
   /// Prompts the user to add Quick Focus Tile to the status bar
   Future<bool> promptForQuickTile() async =>
       await _methodChannel.invokeMethod('promptForQuickTile');
+
+  // ===========================================================================================
+  // ============================== STUDY FEATURES (PRO) =======================================
+  // ===========================================================================================
+
+  Future<int> getEmergencyPassesLeft() async =>
+      await _methodChannel.invokeMethod<int>('getEmergencyPassesLeft') ?? 0;
+
+  Future<bool> isClockSkewDetected() async =>
+      await _methodChannel.invokeMethod<bool>('isClockSkewDetected') ?? false;
+
+  Future<String> getStudyConfigJson() async =>
+      await _methodChannel.invokeMethod<String>('getStudyConfigJson') ?? '{}';
+
+  Future<bool> updateStudyConfigJson(String json) async =>
+      await _methodChannel.invokeMethod<bool>('updateStudyConfigJson', json) ??
+      false;
+
+  Future<String> getPomodoroStateJson() async =>
+      await _methodChannel.invokeMethod<String>('getPomodoroStateJson') ?? '{}';
+
+  Future<bool> savePomodoroStateJson(String json) async =>
+      await _methodChannel.invokeMethod<bool>('savePomodoroStateJson', json) ??
+      false;
+
+  Future<bool> setPomodoroBreak(bool onBreak) async =>
+      await _methodChannel.invokeMethod<bool>('setPomodoroBreak', onBreak) ??
+      false;
+
+  Future<Map<String, dynamic>> startOfflineLearningLockout({
+    required int durationMinutes,
+    required List<String> allowlist,
+  }) async {
+    final result = await _methodChannel.invokeMapMethod<String, dynamic>(
+      'startOfflineLearningLockout',
+      {
+        'durationMinutes': durationMinutes,
+        'allowlistJson': jsonEncode(allowlist),
+      },
+    );
+    return result ?? {};
+  }
+
+  Future<bool> stopOfflineLearningLockout() async =>
+      await _methodChannel.invokeMethod<bool>('stopOfflineLearningLockout') ??
+      false;
+
+  Future<Map<String, dynamic>> getOfflineLearningStatus() async =>
+      await _methodChannel
+          .invokeMapMethod<String, dynamic>('getOfflineLearningStatus') ??
+      {'isActive': false, 'remainingSeconds': 0, 'allowlist': []};
+
+  Future<Map<String, dynamic>> getAnkiStatus() async =>
+      await _methodChannel.invokeMapMethod<String, dynamic>('getAnkiStatus') ??
+      {'isInstalled': false, 'hasPermission': false, 'decks': []};
+
+  Future<int> getAnkiDueCount({
+    required int deckId,
+    required String deckName,
+  }) async =>
+      await _methodChannel.invokeMethod<int>('getAnkiDueCount', {
+        'deckId': deckId,
+        'deckName': deckName,
+      }) ??
+      -1;
+
+  Future<bool> openAnkiDeck(int deckId) async =>
+      await _methodChannel.invokeMethod<bool>('openAnkiDeck', deckId) ?? false;
+
+  Future<bool> setMorningAnkiLockActive(bool active) async =>
+      await _methodChannel
+          .invokeMethod<bool>('setMorningAnkiLockActive', active) ??
+      false;
+
+  Future<bool> isMorningAnkiLockActive() async =>
+      await _methodChannel.invokeMethod<bool>('isMorningAnkiLockActive') ??
+      false;
+
+  Future<String> getDailyTodosJson() async =>
+      await _methodChannel.invokeMethod<String>('getDailyTodosJson') ?? '[]';
+
+  Future<bool> saveDailyTodosJson(String json) async =>
+      await _methodChannel.invokeMethod<bool>('saveDailyTodosJson', json) ??
+      false;
+
+  Future<bool> updateInvincibleModeState({
+    required bool isOn,
+    required int windowStartTod,
+  }) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'updateInvincibleModeState',
+        {'isOn': isOn, 'windowStartTod': windowStartTod},
+      ) ??
+      false;
 }
