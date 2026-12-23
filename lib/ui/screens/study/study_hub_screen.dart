@@ -1018,7 +1018,7 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                       if (!_canRelaxUnderInvincibleMode(context, ref)) return;
                       final ok = await MethodChannelService.instance
                           .setMorningAnkiLockActive(false);
-                      if (!ok && mounted) {
+                      if (!ok && context.mounted) {
                         context.showSnackAlert(
                           context.locale.invincible_mode_snack_alert,
                         );
@@ -1083,7 +1083,7 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
               if (!_canRelaxUnderInvincibleMode(context, ref)) return;
               final unlocked = await MethodChannelService.instance
                   .setMorningAnkiLockActive(false);
-              if (!unlocked && mounted) {
+              if (!unlocked && context.mounted) {
                 context.showSnackAlert(
                   context.locale.invincible_mode_snack_alert,
                 );
