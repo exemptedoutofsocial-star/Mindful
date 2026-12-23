@@ -172,7 +172,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                         deviceFeaturesManager.blockFeatures(
                             packageName = eventPackageName,
                             node = it,
-                            wellBeing = wellbeing.copy(),
+                            wellbeing = wellbeing.copy(),
                             eventClassName = eventClassName,
                         )
                     }
