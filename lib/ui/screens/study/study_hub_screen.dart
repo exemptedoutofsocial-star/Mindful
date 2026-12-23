@@ -739,6 +739,57 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
             );
           },
         ).sliver,
+
+        // --- Hourly Chat / DM Budget (strictly UNDER daily limit) ---
+        ContentSectionHeader(title: "Hourly DM / Chat Limit").sliver,
+        DefaultListTile(
+          position: ItemPosition.top,
+          titleText: "Limit chat/DM apps per hour",
+          subtitleText:
+              "Allows up to ${cfg.hourlyChatLimitMins} min/hour, strictly capped by each app's daily limit.",
+          switchValue: cfg.hourlyChatLimitEnabled,
+          onPressed: () {
+            if (cfg.hourlyChatLimitEnabled &&
+                !_canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            notifier.update(cfg.copyWith(
+              hourlyChatLimitEnabled: !cfg.hourlyChatLimitEnabled,
+            ));
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Minutes allowed per hour",
+          subtitleText: "${cfg.hourlyChatLimitMins} min/hour",
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                icon: const Icon(FluentIcons.subtract_20_regular),
+                onPressed: cfg.hourlyChatLimitMins <= 1
+                    ? null
+                    : () => notifier.update(cfg.copyWith(
+                          hourlyChatLimitMins: cfg.hourlyChatLimitMins - 1,
+                        )),
+              ),
+              IconButton(
+                icon: const Icon(FluentIcons.add_20_regular),
+                onPressed: cfg.hourlyChatLimitMins >= 60
+                    ? null
+                    : () {
+                        if (cfg.hourlyChatLimitEnabled &&
+                            !_canRelaxUnderInvincibleMode(context, ref)) {
+                          return;
+                        }
+                        notifier.update(cfg.copyWith(
+                          hourlyChatLimitMins: cfg.hourlyChatLimitMins + 1,
+                        ));
+                      },
+              ),
+            ],
+          ),
+        ).sliver,
         const SliverTabsBottomPadding(),
       ],
     );

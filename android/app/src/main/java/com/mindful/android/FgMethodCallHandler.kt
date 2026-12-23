@@ -509,6 +509,11 @@ class FgMethodCallHandler(
                 val endWall = System.currentTimeMillis() + durationMs
                 val endElapsed = SystemClock.elapsedRealtime() + durationMs
                 SharedPrefsHelper.setOfflineLearningLockout(context, endWall, endElapsed, allowlist)
+                // Auto-enable DND during Offline Learning to block distracting notifications
+                val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                if (cfg.offlineLearningAutoDnd) {
+                    NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, true)
+                }
                 if (trackerServiceConn.isActive) {
                     trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
                     trackerServiceConn.service?.getLaunchTrackingManager?.reInvokeLastLaunchEvent()
@@ -527,6 +532,7 @@ class FgMethodCallHandler(
                     return
                 }
                 SharedPrefsHelper.clearOfflineLearningLockout(context)
+                NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, false)
                 trackerServiceConn.service?.let { tracker ->
                     tracker.getRestrictionManager.refreshStudyConfig()
                     tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()

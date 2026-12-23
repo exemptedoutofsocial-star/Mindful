@@ -6,8 +6,10 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.mindful.android.AppConstants
+import com.mindful.android.enums.DndWakeLock
 import com.mindful.android.enums.RestrictionType
 import com.mindful.android.helpers.device.AnkiHelper
+import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.helpers.usages.ScreenUsageHelper
 import com.mindful.android.models.AppRestriction
@@ -77,6 +79,10 @@ class RestrictionManager(
                 (endElapsed <= 0L && nowWall < endWall)
         if (!active) {
             SharedPrefsHelper.clearOfflineLearningLockout(context)
+            // Restore DND once Offline Learning expires
+            if (studyConfig.offlineLearningAutoDnd) {
+                NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, false)
+            }
         }
         return active
     }
@@ -211,7 +217,7 @@ class RestrictionManager(
             return alreadyRestrictedState
         }
 
-        // Precedence 5: Scheduled Chat Window
+        // Precedence 5a: Scheduled Chat Window
         if (isScheduledChatActive() && packageName in studyConfig.chatApps) {
             if (studyConfig.chatWindowStartTod != studyConfig.chatWindowEndTod &&
                 DateTimeUtils.isTimeOutsideTODs(
@@ -223,6 +229,29 @@ class RestrictionManager(
                     type = RestrictionType.SCHEDULED_CHAT,
                     detail = "Outside your scheduled chat window.",
                     actionLabel = "Edit Chat Window",
+                    actionUri = "com.mindful.android://open/study?tab=2",
+                )
+            }
+        }
+
+        // Precedence 5b: Hourly Chat/DM Budget (e.g. max 10 mins per hour, strictly UNDER daily limit)
+        if (studyConfig.hourlyChatLimitEnabled && packageName in studyConfig.chatApps) {
+            val nowMs = System.currentTimeMillis()
+            val hourStartMs = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val hourlyUsageSec = ScreenUsageHelper
+                .fetchUsageForInterval(usageStatsManager, hourStartMs, nowMs)[packageName] ?: 0L
+            val hourlyLimitSec = studyConfig.hourlyChatLimitMins * 60L
+            if (hourlyUsageSec >= hourlyLimitSec) {
+                return RestrictionState(
+                    type = RestrictionType.SCHEDULED_CHAT,
+                    detail = "Hourly DM limit reached (${studyConfig.hourlyChatLimitMins} min/hour). Daily limit still applies.",
+                    screenTimeUsed = hourlyUsageSec,
+                    screenTimeLimit = hourlyLimitSec,
+                    actionLabel = "Edit Chat Limit",
                     actionUri = "com.mindful.android://open/study?tab=2",
                 )
             }

@@ -87,7 +87,12 @@ class OverlayManager(
                     return@runOnMainThread
                 }
 
-                // Build overlay
+                // Build overlay (use stricter fullscreen immersive flags during Offline Learning)
+                val isStrictLock = restrictionState.type ==
+                    com.mindful.android.enums.RestrictionType.OFFLINE_LEARNING ||
+                    restrictionState.type ==
+                    com.mindful.android.enums.RestrictionType.MORNING_ANKI
+
                 val sheetOverlay = OverlayBuilder.buildFullScreenOverlay(
                     context = context,
                     packageName = packageName,
@@ -95,16 +100,35 @@ class OverlayManager(
                     dismissOverlay = ::dismissSheetOverlay,
                     addReminderDelay = addReminderWithDelay,
                 ).apply {
-                    // TODO: Fix the deprecated logic
-                    // Full screen edge to edge view
+                    // Full screen edge to edge sticky immersive view
+                    @Suppress("DEPRECATION")
                     systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                            View.SYSTEM_UI_FLAG_FULLSCREEN or
+                            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 }
 
-                Log.d(TAG, "showFullScreenOverlay: Showing full screen overlay for $packageName")
+                val params = if (isStrictLock) {
+                    WindowManager.LayoutParams(
+                        sheetLayoutParams.width,
+                        sheetLayoutParams.height,
+                        sheetLayoutParams.type,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                                WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        android.graphics.PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    }
+                } else {
+                    sheetLayoutParams
+                }
+
+                Log.d(TAG, "showFullScreenOverlay: Showing full screen overlay for $packageName (strict=$isStrictLock)")
                 sheetOverlay.also {
-                    windowManager.addView(it, sheetLayoutParams)
+                    windowManager.addView(it, params)
                     overlays.push(it)
                     Utils.vibrateDevice(context, 50L)
 

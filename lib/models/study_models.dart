@@ -16,6 +16,9 @@ class StudyConfig {
   final List<String> chatApps;
   final int chatWindowStartTod;
   final int chatWindowEndTod;
+  final bool hourlyChatLimitEnabled;
+  final int hourlyChatLimitMins;
+  final bool offlineLearningAutoDnd;
 
   final bool morningPlannerEnabled;
   final int morningPlannerTod;
@@ -38,6 +41,9 @@ class StudyConfig {
     this.chatApps = const [],
     this.chatWindowStartTod = 18 * 60,
     this.chatWindowEndTod = 19 * 60,
+    this.hourlyChatLimitEnabled = false,
+    this.hourlyChatLimitMins = 10,
+    this.offlineLearningAutoDnd = true,
     this.morningPlannerEnabled = false,
     this.morningPlannerTod = 7 * 60,
     this.morningAnkiMandatory = false,
@@ -60,6 +66,9 @@ class StudyConfig {
     List<String>? chatApps,
     int? chatWindowStartTod,
     int? chatWindowEndTod,
+    bool? hourlyChatLimitEnabled,
+    int? hourlyChatLimitMins,
+    bool? offlineLearningAutoDnd,
     bool? morningPlannerEnabled,
     int? morningPlannerTod,
     bool? morningAnkiMandatory,
@@ -87,6 +96,11 @@ class StudyConfig {
         chatApps: chatApps ?? this.chatApps,
         chatWindowStartTod: chatWindowStartTod ?? this.chatWindowStartTod,
         chatWindowEndTod: chatWindowEndTod ?? this.chatWindowEndTod,
+        hourlyChatLimitEnabled:
+            hourlyChatLimitEnabled ?? this.hourlyChatLimitEnabled,
+        hourlyChatLimitMins: hourlyChatLimitMins ?? this.hourlyChatLimitMins,
+        offlineLearningAutoDnd:
+            offlineLearningAutoDnd ?? this.offlineLearningAutoDnd,
         morningPlannerEnabled:
             morningPlannerEnabled ?? this.morningPlannerEnabled,
         morningPlannerTod: morningPlannerTod ?? this.morningPlannerTod,
@@ -111,6 +125,9 @@ class StudyConfig {
         'chatApps': chatApps,
         'chatWindowStartTod': chatWindowStartTod,
         'chatWindowEndTod': chatWindowEndTod,
+        'hourlyChatLimitEnabled': hourlyChatLimitEnabled,
+        'hourlyChatLimitMins': hourlyChatLimitMins,
+        'offlineLearningAutoDnd': offlineLearningAutoDnd,
         'morningPlannerEnabled': morningPlannerEnabled,
         'morningPlannerTod': morningPlannerTod,
         'morningAnkiMandatory': morningAnkiMandatory,
@@ -146,6 +163,9 @@ class StudyConfig {
         chatApps: (map['chatApps'] as List?)?.cast<String>() ?? const [],
         chatWindowStartTod: map['chatWindowStartTod'] as int? ?? 18 * 60,
         chatWindowEndTod: map['chatWindowEndTod'] as int? ?? 19 * 60,
+        hourlyChatLimitEnabled: map['hourlyChatLimitEnabled'] as bool? ?? false,
+        hourlyChatLimitMins: map['hourlyChatLimitMins'] as int? ?? 10,
+        offlineLearningAutoDnd: map['offlineLearningAutoDnd'] as bool? ?? true,
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
         morningPlannerTod: map['morningPlannerTod'] as int? ?? 7 * 60,
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,

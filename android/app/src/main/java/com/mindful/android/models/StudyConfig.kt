@@ -21,11 +21,16 @@ data class StudyConfig(
     val instagramDirectOnlyEnabled: Boolean = false,
     val instagramDirectPackages: Set<String> = setOf(AppConstants.INSTAGRAM_PACKAGE),
 
-    // Scheduled Chat Windows
+    // Scheduled Chat Windows & Hourly Chat/DM Budget
     val scheduledChatEnabled: Boolean = false,
     val chatApps: Set<String> = emptySet(),
     val chatWindowStartTod: Int = 18 * 60, // 6:00 PM
     val chatWindowEndTod: Int = 19 * 60,   // 7:00 PM
+    val hourlyChatLimitEnabled: Boolean = false,
+    val hourlyChatLimitMins: Int = 10,
+
+    // Offline Learning Auto-DND
+    val offlineLearningAutoDnd: Boolean = true,
 
     // Morning Planner & Mandatory Anki
     val morningPlannerEnabled: Boolean = false,
@@ -100,6 +105,9 @@ data class StudyConfig(
                     ),
                     chatWindowStartTod = obj.optInt("chatWindowStartTod", 18 * 60),
                     chatWindowEndTod = obj.optInt("chatWindowEndTod", 19 * 60),
+                    hourlyChatLimitEnabled = obj.optBoolean("hourlyChatLimitEnabled", false),
+                    hourlyChatLimitMins = obj.optInt("hourlyChatLimitMins", 10).coerceIn(1, 60),
+                    offlineLearningAutoDnd = obj.optBoolean("offlineLearningAutoDnd", true),
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
                     morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),
