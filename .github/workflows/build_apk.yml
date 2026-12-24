@@ -109,6 +109,7 @@ jobs:
           fi
           echo "Signing certificate SHA-256: $digest"
           echo "certificate=$digest" >> "$GITHUB_OUTPUT"
+          echo "keystore_path=$key" >> "$GITHUB_OUTPUT"
           echo "generated=$generated" >> "$GITHUB_OUTPUT"
 
       - name: Save newly initialized debug keystore
@@ -119,12 +120,23 @@ jobs:
           key: mindful-debug-keystore-v1
 
       - name: Build Debug APK (updateable in-place)
+        # Explicitly select the verified key instead of AGP's runner-dependent default.
+        env:
+          KEYSTORE_FILE: ${{ steps.debug-signing.outputs.keystore_path }}
+          STORE_PASSWORD: android
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
         run: |
           BUILD_NUM=$((120 + GITHUB_RUN_NUMBER))
           flutter build apk --debug --no-pub --build-number="$BUILD_NUM"
 
       - name: Verify Kotlin debug compilation
         working-directory: android
+        env:
+          KEYSTORE_FILE: ${{ steps.debug-signing.outputs.keystore_path }}
+          STORE_PASSWORD: android
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
         run: ./gradlew :app:compileDebugKotlin --no-daemon
 
       - name: Verify APK signature and version
@@ -138,12 +150,20 @@ jobs:
           test -n "$signer"
           certs=$("$signer" verify --print-certs "$apk")
           printf '%s\n' "$certs"
-          digest=$(printf '%s\n' "$certs" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
-          test "$digest" = "$EXPECTED_CERT_SHA256"
+          # Build-tools versions label signers differently; require one unique certificate.
+          digest=$(printf '%s\n' "$certs" | awk '/^(Signer #[0-9]+|V[0-9]+ Signer):? certificate SHA-256 digest:/ {print tolower($NF)}' | sort -u)
+          if [[ ! "$digest" =~ ^[0-9a-f]{64}$ || "$digest" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo '::error::APK certificate is missing, ambiguous, or does not match the verified debug signing key.'
+            printf 'Expected SHA-256: %s\nActual SHA-256: %s\n' "$EXPECTED_CERT_SHA256" "$digest"
+            exit 1
+          fi
           badging=$("$(dirname "$signer")/aapt" dump badging "$apk")
           package_line=$(printf '%s\n' "$badging" | sed -n '1p')
-          [[ "$package_line" == *"name='com.mindful.android.debug'"* ]]
-          [[ "$package_line" == *"versionCode='$((120 + GITHUB_RUN_NUMBER))'"* ]]
+          if [[ "$package_line" != *"name='com.mindful.android.debug'"* || "$package_line" != *"versionCode='$((120 + GITHUB_RUN_NUMBER))'"* ]]; then
+            echo '::error::APK package name or version code does not match the expected debug build.'
+            printf '%s\n' "$package_line"
+            exit 1
+          fi
           (cd "$(dirname "$apk")" && sha256sum app-debug.apk > app-debug.apk.sha256)
 
       - name: Upload APK artifact
