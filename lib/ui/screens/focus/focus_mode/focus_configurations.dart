@@ -60,9 +60,8 @@ class FocusConfigurations extends ConsumerWidget {
         .watch(focusModeProvider.select((v) => v.activeSession.value != null));
 
     final profile = ref.watch(focusModeProvider.select((v) => v.focusProfile));
-    final blackoutEnabled = ref.watch(
-      studyConfigProvider.select((v) => v.focusBlackoutLauncherEnabled),
-    );
+    final studyCfg = ref.watch(studyConfigProvider);
+    final blackoutEnabled = studyCfg.focusBlackoutLauncherEnabled;
 
     return MultiSliver(
       children: [
@@ -149,6 +148,71 @@ class FocusConfigurations extends ConsumerWidget {
                   await ref.read(studyConfigProvider.notifier).update(
                         latest.copyWith(
                           focusBlackoutLauncherEnabled: !blackoutEnabled,
+                        ),
+                      );
+                },
+              ),
+
+              /// Restrict power off / restart menu during focus
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.blockPowerMenuDuringFocus,
+                titleText: "Block power off / restart menu",
+                subtitleText:
+                    "Dismisses the on-screen power menu during active Focus, Offline & Anki locks. (Note: Android hardware forced reboot cannot be blocked by apps.)",
+                onPressed: () async {
+                  if (studyCfg.blockPowerMenuDuringFocus) {
+                    await ref.read(parentalControlsProvider.notifier).init();
+                    final restricted = await MethodChannelService.instance
+                        .isInvincibleModeRestrictingNow();
+                    if (!context.mounted) return;
+                    if (restricted) {
+                      context.showSnackAlert(
+                        context.locale.invincible_mode_snack_alert,
+                      );
+                      return;
+                    }
+                  }
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          blockPowerMenuDuringFocus:
+                              !latest.blockPowerMenuDuringFocus,
+                        ),
+                      );
+                },
+              ),
+
+              /// Floating draggable timer bubble
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.floatingTimerEnabled,
+                titleText: "Floating draggable timer",
+                subtitleText:
+                    "Shows a small movable timer pill during focus modes. Tap to return to the Focus screen.",
+                onPressed: () async {
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          floatingTimerEnabled: !latest.floatingTimerEnabled,
+                        ),
+                      );
+                },
+              ),
+
+              /// Floating draggable brain dump bubble
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.floatingBrainDumpEnabled,
+                titleText: "Floating draggable Brain Dump",
+                subtitleText:
+                    "Shows a movable capture bubble during focus modes to park wandering thoughts (+5 XP).",
+                onPressed: () async {
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          floatingBrainDumpEnabled:
+                              !latest.floatingBrainDumpEnabled,
                         ),
                       );
                 },

@@ -6,6 +6,7 @@ class StudyConfig {
   final List<String> allowedYoutubeHandles;
   final List<String> allowedYoutubeChannelNames;
   final bool youtubeBlockUnreadableMetadata;
+  final bool youtubeBlockHomeScreen;
 
   final bool chromeStudyAllowlistEnabled;
   final List<String> chromeAllowedSites;
@@ -23,7 +24,12 @@ class StudyConfig {
   final bool offlineLearningAutoDnd;
   final List<String> offlineLearningAllowlist;
   final bool offlineBlockRecents;
+  final bool keepBottomBarBlockedInApps;
   final bool focusBlackoutLauncherEnabled;
+  final bool blockPowerMenuDuringFocus;
+  final bool autostartOnBoot;
+  final bool floatingTimerEnabled;
+  final bool floatingBrainDumpEnabled;
 
   final bool morningPlannerEnabled;
   final int morningPlannerTod;
@@ -39,6 +45,7 @@ class StudyConfig {
     this.allowedYoutubeHandles = const [],
     this.allowedYoutubeChannelNames = const [],
     this.youtubeBlockUnreadableMetadata = false,
+    this.youtubeBlockHomeScreen = true,
     this.chromeStudyAllowlistEnabled = false,
     this.chromeAllowedSites = const [],
     this.chromeBlockUnreadableUrl = true,
@@ -53,7 +60,12 @@ class StudyConfig {
     this.offlineLearningAutoDnd = true,
     this.offlineLearningAllowlist = const [],
     this.offlineBlockRecents = true,
+    this.keepBottomBarBlockedInApps = false,
     this.focusBlackoutLauncherEnabled = false,
+    this.blockPowerMenuDuringFocus = true,
+    this.autostartOnBoot = true,
+    this.floatingTimerEnabled = true,
+    this.floatingBrainDumpEnabled = true,
     this.morningPlannerEnabled = false,
     this.morningPlannerTod = 7 * 60,
     this.morningAnkiMandatory = false,
@@ -69,6 +81,7 @@ class StudyConfig {
     List<String>? allowedYoutubeHandles,
     List<String>? allowedYoutubeChannelNames,
     bool? youtubeBlockUnreadableMetadata,
+    bool? youtubeBlockHomeScreen,
     bool? chromeStudyAllowlistEnabled,
     List<String>? chromeAllowedSites,
     bool? chromeBlockUnreadableUrl,
@@ -83,7 +96,12 @@ class StudyConfig {
     bool? offlineLearningAutoDnd,
     List<String>? offlineLearningAllowlist,
     bool? offlineBlockRecents,
+    bool? keepBottomBarBlockedInApps,
     bool? focusBlackoutLauncherEnabled,
+    bool? blockPowerMenuDuringFocus,
+    bool? autostartOnBoot,
+    bool? floatingTimerEnabled,
+    bool? floatingBrainDumpEnabled,
     bool? morningPlannerEnabled,
     int? morningPlannerTod,
     bool? morningAnkiMandatory,
@@ -102,6 +120,8 @@ class StudyConfig {
             allowedYoutubeChannelNames ?? this.allowedYoutubeChannelNames,
         youtubeBlockUnreadableMetadata: youtubeBlockUnreadableMetadata ??
             this.youtubeBlockUnreadableMetadata,
+        youtubeBlockHomeScreen:
+            youtubeBlockHomeScreen ?? this.youtubeBlockHomeScreen,
         chromeStudyAllowlistEnabled:
             chromeStudyAllowlistEnabled ?? this.chromeStudyAllowlistEnabled,
         chromeAllowedSites: chromeAllowedSites ?? this.chromeAllowedSites,
@@ -123,8 +143,16 @@ class StudyConfig {
         offlineLearningAllowlist:
             offlineLearningAllowlist ?? this.offlineLearningAllowlist,
         offlineBlockRecents: offlineBlockRecents ?? this.offlineBlockRecents,
+        keepBottomBarBlockedInApps:
+            keepBottomBarBlockedInApps ?? this.keepBottomBarBlockedInApps,
         focusBlackoutLauncherEnabled:
             focusBlackoutLauncherEnabled ?? this.focusBlackoutLauncherEnabled,
+        blockPowerMenuDuringFocus:
+            blockPowerMenuDuringFocus ?? this.blockPowerMenuDuringFocus,
+        autostartOnBoot: autostartOnBoot ?? this.autostartOnBoot,
+        floatingTimerEnabled: floatingTimerEnabled ?? this.floatingTimerEnabled,
+        floatingBrainDumpEnabled:
+            floatingBrainDumpEnabled ?? this.floatingBrainDumpEnabled,
         morningPlannerEnabled:
             morningPlannerEnabled ?? this.morningPlannerEnabled,
         morningPlannerTod: morningPlannerTod ?? this.morningPlannerTod,
@@ -142,6 +170,7 @@ class StudyConfig {
         'allowedYoutubeHandles': allowedYoutubeHandles,
         'allowedYoutubeChannelNames': allowedYoutubeChannelNames,
         'youtubeBlockUnreadableMetadata': youtubeBlockUnreadableMetadata,
+        'youtubeBlockHomeScreen': youtubeBlockHomeScreen,
         'chromeStudyAllowlistEnabled': chromeStudyAllowlistEnabled,
         'chromeAllowedSites': chromeAllowedSites,
         'chromeBlockUnreadableUrl': chromeBlockUnreadableUrl,
@@ -156,7 +185,12 @@ class StudyConfig {
         'offlineLearningAutoDnd': offlineLearningAutoDnd,
         'offlineLearningAllowlist': offlineLearningAllowlist,
         'offlineBlockRecents': offlineBlockRecents,
+        'keepBottomBarBlockedInApps': keepBottomBarBlockedInApps,
         'focusBlackoutLauncherEnabled': focusBlackoutLauncherEnabled,
+        'blockPowerMenuDuringFocus': blockPowerMenuDuringFocus,
+        'autostartOnBoot': autostartOnBoot,
+        'floatingTimerEnabled': floatingTimerEnabled,
+        'floatingBrainDumpEnabled': floatingBrainDumpEnabled,
         'morningPlannerEnabled': morningPlannerEnabled,
         'morningPlannerTod': morningPlannerTod,
         'morningAnkiMandatory': morningAnkiMandatory,
@@ -182,6 +216,7 @@ class StudyConfig {
                 const [],
         youtubeBlockUnreadableMetadata:
             map['youtubeBlockUnreadableMetadata'] as bool? ?? false,
+        youtubeBlockHomeScreen: map['youtubeBlockHomeScreen'] as bool? ?? true,
         chromeStudyAllowlistEnabled:
             map['chromeStudyAllowlistEnabled'] as bool? ?? false,
         chromeAllowedSites:
@@ -204,8 +239,16 @@ class StudyConfig {
             (map['offlineLearningAllowlist'] as List?)?.cast<String>() ??
                 const [],
         offlineBlockRecents: map['offlineBlockRecents'] as bool? ?? true,
+        keepBottomBarBlockedInApps:
+            map['keepBottomBarBlockedInApps'] as bool? ?? false,
         focusBlackoutLauncherEnabled:
             map['focusBlackoutLauncherEnabled'] as bool? ?? false,
+        blockPowerMenuDuringFocus:
+            map['blockPowerMenuDuringFocus'] as bool? ?? true,
+        autostartOnBoot: map['autostartOnBoot'] as bool? ?? true,
+        floatingTimerEnabled: map['floatingTimerEnabled'] as bool? ?? true,
+        floatingBrainDumpEnabled:
+            map['floatingBrainDumpEnabled'] as bool? ?? true,
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
         morningPlannerTod: (map['morningPlannerTod'] as int? ?? 7 * 60).clamp(0, 1439).toInt(),
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,
@@ -370,19 +413,29 @@ class DailyTodoItem {
   final String title;
   final bool isDone;
   final int createdAtMs;
+  final String? completedDateKey;
 
   const DailyTodoItem({
     required this.id,
     required this.title,
     this.isDone = false,
     required this.createdAtMs,
+    this.completedDateKey,
   });
 
-  DailyTodoItem copyWith({String? title, bool? isDone}) => DailyTodoItem(
+  DailyTodoItem copyWith({
+    String? title,
+    bool? isDone,
+    String? completedDateKey,
+    bool clearCompletedDate = false,
+  }) =>
+      DailyTodoItem(
         id: id,
         title: title ?? this.title,
         isDone: isDone ?? this.isDone,
         createdAtMs: createdAtMs,
+        completedDateKey:
+            clearCompletedDate ? null : (completedDateKey ?? this.completedDateKey),
       );
 
   Map<String, dynamic> toJson() => {
@@ -390,6 +443,7 @@ class DailyTodoItem {
         'title': title,
         'isDone': isDone,
         'createdAtMs': createdAtMs,
+        if (completedDateKey != null) 'completedDateKey': completedDateKey,
       };
 
   static List<DailyTodoItem> listFromJsonString(String raw) {
@@ -402,10 +456,310 @@ class DailyTodoItem {
           title: m['title'] as String? ?? '',
           isDone: m['isDone'] as bool? ?? false,
           createdAtMs: (m['createdAtMs'] as num?)?.toInt() ?? 0,
+          completedDateKey: m['completedDateKey'] as String?,
         );
       }).toList();
     } catch (_) {
       return [];
+    }
+  }
+}
+
+class BrainDumpItem {
+  final String id;
+  final String text;
+  final int createdAtMs;
+  final bool archived;
+
+  const BrainDumpItem({
+    required this.id,
+    required this.text,
+    required this.createdAtMs,
+    this.archived = false,
+  });
+
+  BrainDumpItem copyWith({bool? archived}) => BrainDumpItem(
+        id: id,
+        text: text,
+        createdAtMs: createdAtMs,
+        archived: archived ?? this.archived,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'text': text,
+        'createdAtMs': createdAtMs,
+        'archived': archived,
+      };
+
+  static BrainDumpItem fromJson(Map<String, dynamic> map) => BrainDumpItem(
+        id: map['id'] as String? ?? '',
+        text: map['text'] as String? ?? '',
+        createdAtMs: (map['createdAtMs'] as num?)?.toInt() ?? 0,
+        archived: map['archived'] as bool? ?? false,
+      );
+}
+
+class StudyReward {
+  final String id;
+  final String title;
+  final String description;
+  final int xpRequired;
+  final String iconLabel;
+
+  const StudyReward({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.xpRequired,
+    required this.iconLabel,
+  });
+
+  static const List<StudyReward> catalog = [
+    StudyReward(
+      id: 'first_step',
+      title: 'First Tiny Step',
+      description: 'Started small and showed up today.',
+      xpRequired: 15,
+      iconLabel: '🌱',
+    ),
+    StudyReward(
+      id: 'calm_catcher',
+      title: 'Thought Catcher',
+      description: 'Parked distractions in Brain Dump instead of spiralling.',
+      xpRequired: 50,
+      iconLabel: '🫧',
+    ),
+    StudyReward(
+      id: 'steady_spark',
+      title: 'Steady Spark',
+      description: 'Gentle consistency beats perfection.',
+      xpRequired: 120,
+      iconLabel: '✨',
+    ),
+    StudyReward(
+      id: 'focus_explorer',
+      title: 'Focus Explorer',
+      description: 'Built momentum across calm focus blocks.',
+      xpRequired: 250,
+      iconLabel: '🧭',
+    ),
+    StudyReward(
+      id: 'rest_guardian',
+      title: 'Kind Boundary',
+      description: 'Balanced effort with honest rest.',
+      xpRequired: 450,
+      iconLabel: '🌙',
+    ),
+    StudyReward(
+      id: 'quiet_architect',
+      title: 'Quiet Architect',
+      description: 'Designed a gentler, steadier study life.',
+      xpRequired: 800,
+      iconLabel: '🏔️',
+    ),
+  ];
+}
+
+class StudyProgress {
+  final Map<String, int> todoHeatmap;
+  final int dailyTodoGoal;
+  final int streakCurrent;
+  final int streakLongest;
+  final String streakLastActiveDate;
+  final int streakGraceDaysLeft;
+  final String streakGraceWeekKey;
+  final int xpTotal;
+  final List<String> rewardedTaskIds;
+  final List<String> unlockedRewards;
+  final String doneForTodayDateKey;
+  final String calmAnchorNote;
+  final List<BrainDumpItem> brainDumpItems;
+
+  static const String defaultAnchor =
+      'I am safe to go at a gentle pace. One tiny step is enough right now.';
+
+  const StudyProgress({
+    this.todoHeatmap = const {},
+    this.dailyTodoGoal = 3,
+    this.streakCurrent = 0,
+    this.streakLongest = 0,
+    this.streakLastActiveDate = '',
+    this.streakGraceDaysLeft = 2,
+    this.streakGraceWeekKey = '',
+    this.xpTotal = 0,
+    this.rewardedTaskIds = const [],
+    this.unlockedRewards = const [],
+    this.doneForTodayDateKey = '',
+    this.calmAnchorNote = defaultAnchor,
+    this.brainDumpItems = const [],
+  });
+
+  int get level => (xpTotal ~/ 100) + 1;
+  int get xpIntoLevel => xpTotal % 100;
+
+  static String dateKeyOf(DateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  static String weekKeyOf(DateTime dt) {
+    final monday = DateTime(dt.year, dt.month, dt.day)
+        .subtract(Duration(days: dt.weekday - 1));
+    return dateKeyOf(monday);
+  }
+
+  int countForDate(String dateKey) => todoHeatmap[dateKey] ?? 0;
+
+  StudyProgress copyWith({
+    Map<String, int>? todoHeatmap,
+    int? dailyTodoGoal,
+    int? streakCurrent,
+    int? streakLongest,
+    String? streakLastActiveDate,
+    int? streakGraceDaysLeft,
+    String? streakGraceWeekKey,
+    int? xpTotal,
+    List<String>? rewardedTaskIds,
+    List<String>? unlockedRewards,
+    String? doneForTodayDateKey,
+    String? calmAnchorNote,
+    List<BrainDumpItem>? brainDumpItems,
+  }) =>
+      StudyProgress(
+        todoHeatmap: todoHeatmap ?? this.todoHeatmap,
+        dailyTodoGoal: (dailyTodoGoal ?? this.dailyTodoGoal).clamp(1, 12).toInt(),
+        streakCurrent: streakCurrent ?? this.streakCurrent,
+        streakLongest: streakLongest ?? this.streakLongest,
+        streakLastActiveDate: streakLastActiveDate ?? this.streakLastActiveDate,
+        streakGraceDaysLeft:
+            (streakGraceDaysLeft ?? this.streakGraceDaysLeft).clamp(0, 2).toInt(),
+        streakGraceWeekKey: streakGraceWeekKey ?? this.streakGraceWeekKey,
+        xpTotal: (xpTotal ?? this.xpTotal) < 0 ? 0 : (xpTotal ?? this.xpTotal),
+        rewardedTaskIds: rewardedTaskIds ?? this.rewardedTaskIds,
+        unlockedRewards: unlockedRewards ?? this.unlockedRewards,
+        doneForTodayDateKey: doneForTodayDateKey ?? this.doneForTodayDateKey,
+        calmAnchorNote: calmAnchorNote ?? this.calmAnchorNote,
+        brainDumpItems: brainDumpItems ?? this.brainDumpItems,
+      );
+
+  /// Updates the compassionate streak using up to 2 weekly rest/grace days so
+  /// an off day never triggers an all-or-nothing reset spiral.
+  StudyProgress withCompassionateActivity(DateTime today) {
+    final todayKey = dateKeyOf(today);
+    final thisWeek = weekKeyOf(today);
+    var graceLeft =
+        streakGraceWeekKey == thisWeek ? streakGraceDaysLeft : 2;
+    var nextStreak = streakCurrent;
+
+    if (streakLastActiveDate == todayKey) {
+      return copyWith(
+        streakGraceWeekKey: thisWeek,
+        streakGraceDaysLeft: graceLeft,
+      );
+    }
+
+    if (streakLastActiveDate.isEmpty) {
+      nextStreak = 1;
+    } else {
+      final last = DateTime.tryParse(streakLastActiveDate);
+      if (last == null) {
+        nextStreak = 1;
+      } else {
+        final dayDiff = DateTime(today.year, today.month, today.day)
+            .difference(DateTime(last.year, last.month, last.day))
+            .inDays;
+        if (dayDiff <= 0) {
+          return copyWith(
+            streakGraceWeekKey: thisWeek,
+            streakGraceDaysLeft: graceLeft,
+          );
+        } else if (dayDiff == 1) {
+          nextStreak = streakCurrent + 1;
+        } else {
+          final missedDays = dayDiff - 1;
+          if (missedDays <= graceLeft) {
+            graceLeft -= missedDays;
+            nextStreak = streakCurrent + 1;
+          } else {
+            // Soft restart: always preserve longestStreak and XP.
+            nextStreak = 1;
+          }
+        }
+      }
+    }
+
+    return copyWith(
+      streakCurrent: nextStreak,
+      streakLongest: nextStreak > streakLongest ? nextStreak : streakLongest,
+      streakLastActiveDate: todayKey,
+      streakGraceWeekKey: thisWeek,
+      streakGraceDaysLeft: graceLeft,
+    );
+  }
+
+  StudyProgress withUnlockedRewards() {
+    final unlocked = {...unlockedRewards};
+    for (final reward in StudyReward.catalog) {
+      if (xpTotal >= reward.xpRequired) unlocked.add(reward.id);
+    }
+    return copyWith(unlockedRewards: unlocked.toList());
+  }
+
+  Map<String, dynamic> toJson() => {
+        'todoHeatmap': todoHeatmap,
+        'dailyTodoGoal': dailyTodoGoal,
+        'streakCurrent': streakCurrent,
+        'streakLongest': streakLongest,
+        'streakLastActiveDate': streakLastActiveDate,
+        'streakGraceDaysLeft': streakGraceDaysLeft,
+        'streakGraceWeekKey': streakGraceWeekKey,
+        'xpTotal': xpTotal,
+        'rewardedTaskIds': rewardedTaskIds,
+        'unlockedRewards': unlockedRewards,
+        'doneForTodayDateKey': doneForTodayDateKey,
+        'calmAnchorNote': calmAnchorNote,
+        'brainDumpItems': brainDumpItems.map((e) => e.toJson()).toList(),
+      };
+
+  static StudyProgress fromJsonString(String raw) {
+    if (raw.isEmpty || raw == '{}') return const StudyProgress();
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final rawHeatmap = (map['todoHeatmap'] as Map?) ?? {};
+      final heatmap = <String, int>{};
+      rawHeatmap.forEach((k, v) {
+        final key = k.toString();
+        final count = (v as num?)?.toInt() ?? 0;
+        if (count > 0) heatmap[key] = count;
+      });
+      final rawDumps = (map['brainDumpItems'] as List?) ?? [];
+      final dumps = rawDumps
+          .whereType<Map<String, dynamic>>()
+          .map(BrainDumpItem.fromJson)
+          .where((e) => e.text.trim().isNotEmpty)
+          .toList();
+
+      return StudyProgress(
+        todoHeatmap: heatmap,
+        dailyTodoGoal: ((map['dailyTodoGoal'] as num?)?.toInt() ?? 3).clamp(1, 12).toInt(),
+        streakCurrent: (map['streakCurrent'] as num?)?.toInt() ?? 0,
+        streakLongest: (map['streakLongest'] as num?)?.toInt() ?? 0,
+        streakLastActiveDate: map['streakLastActiveDate'] as String? ?? '',
+        streakGraceDaysLeft:
+            ((map['streakGraceDaysLeft'] as num?)?.toInt() ?? 2).clamp(0, 2).toInt(),
+        streakGraceWeekKey: map['streakGraceWeekKey'] as String? ?? '',
+        xpTotal: (map['xpTotal'] as num?)?.toInt() ?? 0,
+        rewardedTaskIds:
+            (map['rewardedTaskIds'] as List?)?.cast<String>() ?? const [],
+        unlockedRewards:
+            (map['unlockedRewards'] as List?)?.cast<String>() ?? const [],
+        doneForTodayDateKey: map['doneForTodayDateKey'] as String? ?? '',
+        calmAnchorNote: (map['calmAnchorNote'] as String?)?.trim().isNotEmpty == true
+            ? (map['calmAnchorNote'] as String).trim()
+            : defaultAnchor,
+        brainDumpItems: dumps,
+      );
+    } catch (_) {
+      return const StudyProgress();
     }
   }
 }

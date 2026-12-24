@@ -18,6 +18,8 @@ import 'package:mindful/core/enums/item_position.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/core/extensions/ext_list.dart';
 import 'package:mindful/core/extensions/ext_num.dart';
+import 'package:mindful/models/study_models.dart';
+import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/providers/usage/todays_apps_usage_provider.dart';
 import 'package:mindful/ui/common/content_section_header.dart';
 import 'package:mindful/ui/common/default_expandable_list_tile.dart';
@@ -98,7 +100,7 @@ class TabDashboard extends ConsumerWidget {
 
               /// Study Hub (Pomodoro, Offline Learning, Study Filters, Anki, To-Do)
               DefaultListTile(
-                position: ItemPosition.bottom,
+                position: ItemPosition.mid,
                 leadingIcon: FluentIcons.book_open_20_regular,
                 titleText: "Study Hub (Pro)",
                 subtitleText:
@@ -107,6 +109,26 @@ class TabDashboard extends ConsumerWidget {
                 trailing: const Icon(FluentIcons.chevron_right_20_regular),
                 onPressed: () => Navigator.of(context)
                     .pushNamed(AppRoutes.studyPath, arguments: {"tab": 0}),
+              ),
+
+              /// XP / Streak / Gentle Progress glance
+              Consumer(
+                builder: (context, ref, _) {
+                  final progress = ref.watch(studyProgressProvider);
+                  final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+                  final doneToday = progress.countForDate(todayKey);
+                  return DefaultListTile(
+                    position: ItemPosition.bottom,
+                    leadingIcon: FluentIcons.sparkle_20_regular,
+                    titleText:
+                        "Level ${progress.level}  •  ${progress.xpTotal} XP  •  ${progress.streakCurrent}d streak",
+                    subtitleText:
+                        "Goal today: $doneToday/${progress.dailyTodoGoal} tasks • Heatmap, Brain Dump & Calm Toolkit",
+                    trailing: const Icon(FluentIcons.chevron_right_20_regular),
+                    onPressed: () => Navigator.of(context)
+                        .pushNamed(AppRoutes.studyPath, arguments: {"tab": 4}),
+                  );
+                },
               ),
 
               /// Restrictions

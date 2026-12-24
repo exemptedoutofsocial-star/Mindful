@@ -9,6 +9,7 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -287,11 +288,25 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       state = state.removeActiveSession();
       if (isTheSessionSuccessful) {
         _incrementOrResetStreaks();
+        _awardFocusCompletionXp();
         _sessionSuccessCallback?.call();
       }
     } finally {
       _finishingSession = false;
     }
+  }
+
+  Future<void> _awardFocusCompletionXp() async {
+    try {
+      final raw = await MethodChannelService.instance.getStudyProgressJson();
+      final next = StudyProgress.fromJsonString(raw)
+          .withCompassionateActivity(DateTime.now());
+      final updated = next
+          .copyWith(xpTotal: next.xpTotal + 25)
+          .withUnlockedRewards();
+      await MethodChannelService.instance
+          .saveStudyProgressJson(jsonEncode(updated.toJson()));
+    } catch (_) {}
   }
 
   /// Updates the user's streak count in the database.

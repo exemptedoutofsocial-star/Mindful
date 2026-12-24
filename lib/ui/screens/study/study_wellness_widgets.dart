@@ -1,0 +1,676 @@
+import 'dart:async';
+
+import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mindful/core/extensions/ext_build_context.dart';
+import 'package:mindful/models/study_models.dart';
+import 'package:mindful/providers/study/study_providers.dart';
+import 'package:mindful/ui/common/rounded_container.dart';
+import 'package:mindful/ui/common/styled_text.dart';
+
+/// Top summary card showing Level/XP, compassionate Streak with weekly grace days,
+/// adjustable Daily Goal, and a healthy "Done for today" boundary toggle.
+class StudyProgressBannerCard extends ConsumerWidget {
+  const StudyProgressBannerCard({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progress = ref.watch(studyProgressProvider);
+    final notifier = ref.read(studyProgressProvider.notifier);
+    final theme = Theme.of(context);
+    final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+    final doneToday = progress.countForDate(todayKey);
+    final goalRatio = (doneToday / progress.dailyTodoGoal).clamp(0.0, 1.0);
+    final isDoneForToday = progress.doneForTodayDateKey == todayKey;
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    StyledText(
+                      "Level ${progress.level}  •  ${progress.xpTotal} XP",
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    const SizedBox(height: 2),
+                    StyledText(
+                      "${100 - progress.xpIntoLevel} XP to Level ${progress.level + 1} (never loses XP)",
+                      fontSize: 11,
+                      isSubtitle: true,
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(FluentIcons.sparkle_20_filled, size: 14),
+                    const SizedBox(width: 4),
+                    StyledText(
+                      "${progress.streakCurrent}d streak",
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: progress.xpIntoLevel / 100.0,
+              minHeight: 7,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: StyledText(
+                  "Daily goal: $doneToday/${progress.dailyTodoGoal} tasks • Best: ${progress.streakLongest}d • ${progress.streakGraceDaysLeft} rest ${progress.streakGraceDaysLeft == 1 ? 'day' : 'days'} left this week",
+                  fontSize: 12,
+                  isSubtitle: true,
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: "Lower daily goal",
+                icon: const Icon(FluentIcons.subtract_circle_20_regular, size: 20),
+                onPressed: progress.dailyTodoGoal <= 1
+                    ? null
+                    : () => notifier.setDailyGoal(progress.dailyTodoGoal - 1),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: "Raise daily goal",
+                icon: const Icon(FluentIcons.add_circle_20_regular, size: 20),
+                onPressed: progress.dailyTodoGoal >= 12
+                    ? null
+                    : () => notifier.setDailyGoal(progress.dailyTodoGoal + 1),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: goalRatio,
+              minHeight: 6,
+              color: isDoneForToday ? Colors.teal : theme.colorScheme.secondary,
+              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerRight,
+            child: isDoneForToday
+                ? FilledButton.tonalIcon(
+                    icon: const Icon(FluentIcons.weather_moon_20_filled, size: 16),
+                    label: const Text("Done for today — rest earned"),
+                    onPressed: () => notifier.markDoneForToday(),
+                  )
+                : OutlinedButton.icon(
+                    icon: const Icon(FluentIcons.checkmark_circle_20_regular, size: 16),
+                    label: const Text("Mark done for today (+10 XP)"),
+                    onPressed: () async {
+                      await notifier.markDoneForToday();
+                      if (context.mounted) {
+                        context.showSnackAlert(
+                          "Enough for today. You are allowed to stop and rest.",
+                        );
+                      }
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 10-week (70-day) daily To-Do completion heatmap with gentle tap inspection.
+class TodoDailyHeatmapCard extends ConsumerStatefulWidget {
+  const TodoDailyHeatmapCard({super.key});
+
+  @override
+  ConsumerState<TodoDailyHeatmapCard> createState() => _TodoDailyHeatmapCardState();
+}
+
+class _TodoDailyHeatmapCardState extends ConsumerState<TodoDailyHeatmapCard> {
+  String? _selectedKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final heatmap = ref.watch(studyProgressProvider.select((v) => v.todoHeatmap));
+    final dailyGoal = ref.watch(studyProgressProvider.select((v) => v.dailyTodoGoal));
+    final theme = Theme.of(context);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final todayKey = StudyProgress.dateKeyOf(today);
+
+    const totalWeeks = 10;
+    const totalDays = totalWeeks * 7;
+    final start = today.subtract(const Duration(days: totalDays - 1));
+    final activeKey = _selectedKey ?? todayKey;
+    final activeCount = heatmap[activeKey] ?? 0;
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: StyledText(
+                  "Daily To-Do Heatmap",
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              StyledText(
+                "$activeKey: $activeCount done",
+                fontSize: 11,
+                isSubtitle: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              reverse: true,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: List.generate(totalWeeks, (weekIdx) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 5),
+                    child: Column(
+                      children: List.generate(7, (dayIdx) {
+                        final date = start.add(Duration(days: weekIdx * 7 + dayIdx));
+                        final key = StudyProgress.dateKeyOf(date);
+                        final count = heatmap[key] ?? 0;
+                        final isSelected = key == activeKey;
+                        final intensity = count == 0
+                            ? 0.0
+                            : (count / dailyGoal).clamp(0.25, 1.0);
+                        final cellColor = count == 0
+                            ? theme.colorScheme.surfaceContainerHighest.withAlpha(140)
+                            : Color.lerp(
+                                theme.colorScheme.primaryContainer,
+                                theme.colorScheme.primary,
+                                intensity,
+                              )!;
+
+                        return GestureDetector(
+                          onTap: () => setState(() => _selectedKey = key),
+                          child: Container(
+                            width: 18,
+                            height: 18,
+                            margin: const EdgeInsets.only(bottom: 5),
+                            decoration: BoxDecoration(
+                              color: cellColor,
+                              borderRadius: BorderRadius.circular(5),
+                              border: isSelected
+                                  ? Border.all(
+                                      color: theme.colorScheme.onSurface,
+                                      width: 1.5,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  );
+                }),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          const StyledText(
+            "Empty days are fine — rest is part of steady progress.",
+            fontSize: 11,
+            isSubtitle: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Positive-only reward milestones unlocked by XP.
+class StudyRewardsShelfCard extends ConsumerWidget {
+  const StudyRewardsShelfCard({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final progress = ref.watch(studyProgressProvider);
+    final theme = Theme.of(context);
+    final unlockedSet = progress.unlockedRewards.toSet();
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          StyledText(
+            "Rewards & Milestones (${unlockedSet.length}/${StudyReward.catalog.length})",
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: StudyReward.catalog.map((reward) {
+              final unlocked =
+                  unlockedSet.contains(reward.id) || progress.xpTotal >= reward.xpRequired;
+              return Tooltip(
+                message: reward.description,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: unlocked
+                        ? theme.colorScheme.primaryContainer
+                        : theme.colorScheme.surfaceContainerHighest.withAlpha(110),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(reward.iconLabel, style: const TextStyle(fontSize: 14)),
+                      const SizedBox(width: 6),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          StyledText(
+                            reward.title,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          StyledText(
+                            unlocked ? "Unlocked" : "${reward.xpRequired} XP",
+                            fontSize: 10,
+                            isSubtitle: true,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Brain Dump inbox connected to the draggable focus-mode bubble.
+class BrainDumpInboxCard extends ConsumerStatefulWidget {
+  const BrainDumpInboxCard({super.key});
+
+  @override
+  ConsumerState<BrainDumpInboxCard> createState() => _BrainDumpInboxCardState();
+}
+
+class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
+  final _dumpController = TextEditingController();
+
+  @override
+  void dispose() {
+    _dumpController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitDump() async {
+    final text = _dumpController.text.trim();
+    if (text.isEmpty) return;
+    final saved = await ref.read(studyProgressProvider.notifier).addBrainDump(text);
+    if (saved && mounted) {
+      _dumpController.clear();
+      context.showSnackAlert("Parked safely in Brain Dump (+5 XP).");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dumps = ref.watch(studyProgressProvider.select((v) => v.brainDumpItems));
+    final progressNotifier = ref.read(studyProgressProvider.notifier);
+    final todoNotifier = ref.read(dailyTodosProvider.notifier);
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: StyledText(
+                  "Brain Dump Inbox",
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              IconButton(
+                tooltip: "Sync thoughts from floating bubble",
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(FluentIcons.arrow_sync_20_regular, size: 18),
+                onPressed: () => progressNotifier.load(),
+              ),
+            ],
+          ),
+          const StyledText(
+            "Catch intrusive thoughts or ideas without breaking flow. Decide later.",
+            fontSize: 11,
+            isSubtitle: true,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _dumpController,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submitDump(),
+                  decoration: const InputDecoration(
+                    hintText: "Drop a thought for later...",
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                onPressed: _submitDump,
+                child: const Text("Park"),
+              ),
+            ],
+          ),
+          if (dumps.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...dumps.take(6).map((item) {
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: StyledText(item.text, fontSize: 13),
+                    ),
+                    IconButton(
+                      tooltip: "Move to Daily To-Do",
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(FluentIcons.add_circle_20_regular, size: 18),
+                      onPressed: () async {
+                        final added = await todoNotifier.addTask(item.text);
+                        if (added) {
+                          await progressNotifier.archiveBrainDump(item.id);
+                          if (context.mounted) {
+                            context.showSnackAlert("Moved to Daily To-Do.");
+                          }
+                        }
+                      },
+                    ),
+                    IconButton(
+                      tooltip: "Let go / archive",
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(FluentIcons.dismiss_20_regular, size: 18),
+                      onPressed: () => progressNotifier.archiveBrainDump(item.id),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Supportive, non-stigmatizing toolkit designed for ADHD-I, OCD, and anxious attachment:
+/// - "One Tiny Step" 2-minute gentle starter timer (reduces task paralysis)
+/// - Calm 4-4-4 breathing pacer (interrupts anxiety/rumination spirals)
+/// - Editable personal grounding anchor note
+class GentleSupportToolkitCard extends ConsumerStatefulWidget {
+  const GentleSupportToolkitCard({super.key, this.topPendingTaskTitle});
+
+  final String? topPendingTaskTitle;
+
+  @override
+  ConsumerState<GentleSupportToolkitCard> createState() =>
+      _GentleSupportToolkitCardState();
+}
+
+class _GentleSupportToolkitCardState
+    extends ConsumerState<GentleSupportToolkitCard> {
+  Timer? _tinyTimer;
+  int _tinySecondsLeft = 0;
+
+  Timer? _breathTimer;
+  int _breathPhase = -1; // -1 idle, 0 inhale, 1 hold, 2 exhale
+  int _breathTick = 0;
+
+  bool _editingAnchor = false;
+  final _anchorController = TextEditingController();
+
+  @override
+  void dispose() {
+    _tinyTimer?.cancel();
+    _breathTimer?.cancel();
+    _anchorController.dispose();
+    super.dispose();
+  }
+
+  void _toggleTinyStep() {
+    if (_tinySecondsLeft > 0) {
+      _tinyTimer?.cancel();
+      setState(() => _tinySecondsLeft = 0);
+      return;
+    }
+    setState(() => _tinySecondsLeft = 120);
+    _tinyTimer?.cancel();
+    _tinyTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_tinySecondsLeft <= 1) {
+        t.cancel();
+        setState(() => _tinySecondsLeft = 0);
+        await ref.read(studyProgressProvider.notifier).awardXp(10, countStreakActivity: true);
+        if (mounted) {
+          context.showSnackAlert(
+            "You started! (+10 XP). Continue if you feel like it, or stop proudly.",
+          );
+        }
+      } else {
+        setState(() => _tinySecondsLeft--);
+      }
+    });
+  }
+
+  void _toggleBreathing() {
+    if (_breathPhase >= 0) {
+      _breathTimer?.cancel();
+      setState(() {
+        _breathPhase = -1;
+        _breathTick = 0;
+      });
+      return;
+    }
+    setState(() {
+      _breathPhase = 0;
+      _breathTick = 4;
+    });
+    _breathTimer?.cancel();
+    _breathTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_breathTick > 1) {
+        setState(() => _breathTick--);
+      } else {
+        setState(() {
+          _breathPhase = (_breathPhase + 1) % 3;
+          _breathTick = 4;
+        });
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final anchor = ref.watch(studyProgressProvider.select((v) => v.calmAnchorNote));
+    final theme = Theme.of(context);
+    final taskHint = widget.topPendingTaskTitle;
+    final breathLabel = switch (_breathPhase) {
+      0 => "Breathe in gently... $_breathTick",
+      1 => "Hold softly... $_breathTick",
+      2 => "Exhale slowly... $_breathTick",
+      _ => "4-4-4 Calm Reset",
+    };
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const StyledText(
+            "Gentle Focus & Calm Toolkit",
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+          ),
+          const SizedBox(height: 4),
+          const StyledText(
+            "Built for low-friction starts, softer perfectionism, and calmer nervous systems.",
+            fontSize: 11,
+            isSubtitle: true,
+          ),
+          const SizedBox(height: 10),
+          // Personal Grounding Anchor
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.secondaryContainer.withAlpha(150),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: _editingAnchor
+                ? Column(
+                    children: [
+                      TextField(
+                        controller: _anchorController,
+                        maxLines: 2,
+                        decoration: const InputDecoration(
+                          hintText: "Write a calm note for anxious moments...",
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () => setState(() => _editingAnchor = false),
+                            child: const Text("Cancel"),
+                          ),
+                          FilledButton.tonal(
+                            onPressed: () async {
+                              await ref
+                                  .read(studyProgressProvider.notifier)
+                                  .setCalmAnchorNote(_anchorController.text);
+                              if (mounted) setState(() => _editingAnchor = false);
+                            },
+                            child: const Text("Save"),
+                          ),
+                        ],
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: StyledText(
+                          "“$anchor”",
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: "Edit anchor note",
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(FluentIcons.edit_20_regular, size: 16),
+                        onPressed: () {
+                          _anchorController.text = anchor;
+                          setState(() => _editingAnchor = true);
+                        },
+                      ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 10),
+          // One Tiny Step (2-min ADHD-I starter)
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  icon: Icon(
+                    _tinySecondsLeft > 0
+                        ? FluentIcons.stop_20_filled
+                        : FluentIcons.play_20_filled,
+                    size: 16,
+                  ),
+                  label: Text(
+                    _tinySecondsLeft > 0
+                        ? "Tiny step: ${(_tinySecondsLeft ~/ 60)}:${(_tinySecondsLeft % 60).toString().padLeft(2, '0')}"
+                        : (taskHint != null
+                            ? "Just 2 min: $taskHint"
+                            : "2-min Tiny Step"),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: _toggleTinyStep,
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                icon: Icon(
+                  _breathPhase >= 0
+                      ? FluentIcons.pause_20_regular
+                      : FluentIcons.heart_pulse_20_regular,
+                  size: 16,
+                ),
+                label: Text(breathLabel),
+                onPressed: _toggleBreathing,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -25,6 +25,7 @@ import 'package:mindful/ui/common/styled_text.dart';
 import 'package:mindful/ui/controllers/tab_controller_provider.dart';
 import 'package:mindful/ui/dialogs/confirmation_dialog.dart';
 import 'package:mindful/ui/screens/focus/focus_mode/focus_distracting_apps_list.dart';
+import 'package:mindful/ui/screens/study/study_wellness_widgets.dart';
 
 /// Returns `true` for raw package-like strings such as `com.foo.bar` so they
 /// are never shown as app display names.
@@ -164,6 +165,15 @@ class _PomodoroTab extends ConsumerWidget {
                         icon: const Icon(FluentIcons.play_20_filled),
                         label: const Text("Start"),
                         onPressed: () async {
+                          final offlineStatus = await MethodChannelService.instance
+                              .getOfflineLearningStatus();
+                          if (!context.mounted) return;
+                          if (offlineStatus['isActive'] == true) {
+                            context.showSnackAlert(
+                              "Offline Learning mode is already active. Release it before starting Pomodoro.",
+                            );
+                            return;
+                          }
                           final focus = ref.read(focusModeProvider.notifier);
                           await focus.ready;
                           if (!context.mounted) return;
@@ -418,14 +428,32 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
   }
 
   Future<void> _startLockout() async {
+    final focusState = ref.read(focusModeProvider);
+    final pomo = ref.read(pomodoroProvider);
+    final pomoRunning =
+        pomo.phase == PomodoroPhase.work || pomo.phase == PomodoroPhase.breakTime;
+    if (focusState.activeSession.value != null || pomoRunning) {
+      if (mounted) {
+        context.showSnackAlert(
+          "Finish your active Focus / Pomodoro session before starting Offline Mode.",
+        );
+      }
+      return;
+    }
     final cfg = ref.read(studyConfigProvider);
     await ref.read(studyConfigProvider.notifier).update(
           cfg.copyWith(offlineLearningAllowlist: _allowlist),
         );
-    await MethodChannelService.instance.startOfflineLearningLockout(
+    final res = await MethodChannelService.instance.startOfflineLearningLockout(
       durationMinutes: _durationMins,
       allowlist: _allowlist,
     );
+    if (res['error'] == 'FOCUS_ACTIVE' && mounted) {
+      context.showSnackAlert(
+        "Finish your active Focus / Pomodoro session before starting Offline Mode.",
+      );
+      return;
+    }
     await _refresh();
   }
 
@@ -573,6 +601,50 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
             if (!context.mounted) return;
             await ref.read(studyConfigProvider.notifier).update(
                   cfg.copyWith(offlineBlockRecents: !cfg.offlineBlockRecents),
+                );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Freeze bottom taskbar edge in allowed apps",
+          subtitleText:
+              "Keeps a slim touch-absorbing bar along the bottom edge even inside allowed study apps to reduce taskbar/recents swipes.",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.keepBottomBarBlockedInApps),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.keepBottomBarBlockedInApps &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    keepBottomBarBlockedInApps: !cfg.keepBottomBarBlockedInApps,
+                  ),
+                );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Block power off / restart menu",
+          subtitleText:
+              "Dismisses the on-screen power menu during active Offline & Focus modes (hardware forced reboot cannot be blocked by Android apps).",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.blockPowerMenuDuringFocus),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.blockPowerMenuDuringFocus &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    blockPowerMenuDuringFocus: !cfg.blockPowerMenuDuringFocus,
+                  ),
                 );
           },
         ).sliver,
@@ -800,7 +872,7 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.top,
           titleText: "Enable YouTube Study Mode",
           subtitleText:
-              "Allow only approved channel names, @handles, or UC... IDs. Also switchable from the YouTube limit overlay.",
+              "Allow only approved channel names, @handles, or UC... IDs. Also switchable from the YouTube popup in every focus mode.",
           switchValue: cfg.youtubeStudyEnabled,
           onPressed: () async {
             if (cfg.youtubeStudyEnabled &&
@@ -809,6 +881,25 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
             }
             notifier.update(
               cfg.copyWith(youtubeStudyEnabled: !cfg.youtubeStudyEnabled),
+            );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Block YouTube Home Screen (Search only)",
+          subtitleText:
+              "Redirects YouTube's distracting Home feed straight to the Search bar when Study Mode is active.",
+          switchValue: cfg.youtubeBlockHomeScreen,
+          onPressed: () async {
+            if (cfg.youtubeBlockHomeScreen &&
+                cfg.youtubeStudyEnabled &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            notifier.update(
+              cfg.copyWith(
+                youtubeBlockHomeScreen: !cfg.youtubeBlockHomeScreen,
+              ),
             );
           },
         ).sliver,
@@ -1598,6 +1689,12 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   bool _adding = false;
 
   @override
+  void initState() {
+    super.initState();
+    Future.microtask(() => ref.read(studyProgressProvider.notifier).load());
+  }
+
+  @override
   void dispose() {
     _taskController.dispose();
     super.dispose();
@@ -1625,10 +1722,15 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     final todos = ref.watch(dailyTodosProvider);
     final notifier = ref.read(dailyTodosProvider.notifier);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final topPending = todos.where((t) => !t.isDone).firstOrNull?.title;
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
+        const SliverPadding(
+          padding: EdgeInsets.only(top: 8, bottom: 10),
+          sliver: SliverToBoxAdapter(child: StudyProgressBannerCard()),
+        ),
         ContentSectionHeader(title: "Daily To-Do").sliver,
         // Pinned input + Add button always visible above the keyboard
         SliverPadding(
@@ -1642,7 +1744,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                     textInputAction: TextInputAction.done,
                     onSubmitted: (_) => _addTask(),
                     decoration: const InputDecoration(
-                      hintText: "Add a study task...",
+                      hintText: "Add one gentle task...",
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -1660,11 +1762,11 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
         ),
         if (todos.isEmpty)
           const Padding(
-            padding: EdgeInsets.all(24),
+            padding: EdgeInsets.all(20),
             child: Center(
               child: StyledText(
-                "No tasks yet. Add your first focus task above!",
-                fontSize: 14,
+                "No tasks yet. Add one small, doable task above!",
+                fontSize: 13,
                 isSubtitle: true,
               ),
             ),
@@ -1675,13 +1777,20 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
               (context, i) {
                 final task = todos[i];
                 return DefaultListTile(
-                  position: ItemPosition.mid,
+                  position: todos.length == 1
+                      ? ItemPosition.none
+                      : i == 0
+                          ? ItemPosition.top
+                          : i == todos.length - 1
+                              ? ItemPosition.bottom
+                              : ItemPosition.mid,
                   leading: Checkbox(
                     value: task.isDone,
                     onChanged: (_) => notifier.toggleTask(task.id),
                   ),
                   titleText: task.title,
-                  subtitleText: task.isDone ? "Completed" : "Tap play to start focus",
+                  subtitleText:
+                      task.isDone ? "Completed (+15 XP)" : "Tap play to start focus",
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1689,6 +1798,15 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                         tooltip: "Start Focus",
                         icon: const Icon(FluentIcons.play_20_regular),
                         onPressed: () async {
+                          final offlineStatus = await MethodChannelService.instance
+                              .getOfflineLearningStatus();
+                          if (!context.mounted) return;
+                          if (offlineStatus['isActive'] == true) {
+                            context.showSnackAlert(
+                              "Offline Learning mode is active. Release it before starting Pomodoro.",
+                            );
+                            return;
+                          }
                           final focus = ref.read(focusModeProvider.notifier);
                           await focus.ready;
                           if (!context.mounted) return;
@@ -1728,6 +1846,24 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
               childCount: todos.length,
             ),
           ),
+        SliverPadding(
+          padding: const EdgeInsets.only(top: 12),
+          sliver: SliverToBoxAdapter(
+            child: GentleSupportToolkitCard(topPendingTaskTitle: topPending),
+          ),
+        ),
+        const SliverPadding(
+          padding: EdgeInsets.only(top: 12),
+          sliver: SliverToBoxAdapter(child: TodoDailyHeatmapCard()),
+        ),
+        const SliverPadding(
+          padding: EdgeInsets.only(top: 12),
+          sliver: SliverToBoxAdapter(child: BrainDumpInboxCard()),
+        ),
+        const SliverPadding(
+          padding: EdgeInsets.only(top: 12),
+          sliver: SliverToBoxAdapter(child: StudyRewardsShelfCard()),
+        ),
         SliverPadding(padding: EdgeInsets.only(bottom: bottomInset + 24)),
       ],
     );

@@ -246,14 +246,11 @@ object OverlayBuilder {
             }
         }
 
-        // YouTube Study Mode quick button when YouTube limit/timer/launch limit is reached
+        // YouTube Study Mode quick button across EVERY focus/restriction mode (including Offline & Focus)
         val studyModeBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_study_mode)
-        val isYoutubeLimitHit = (packageName == com.mindful.android.AppConstants.YOUTUBE_PACKAGE ||
-                packageName.endsWith(com.mindful.android.AppConstants.YOUTUBE_CLIENT_PACKAGE_SUFFIX)) &&
-                (state.type == RestrictionType.APP_TIMER ||
-                        state.type == RestrictionType.GROUP_TIMER ||
-                        state.type == RestrictionType.LAUNCH_COUNT)
-        if (isYoutubeLimitHit) {
+        val isYoutubeApp = packageName == com.mindful.android.AppConstants.YOUTUBE_PACKAGE ||
+                packageName.endsWith(com.mindful.android.AppConstants.YOUTUBE_CLIENT_PACKAGE_SUFFIX)
+        if (isYoutubeApp) {
             val rawCfg = SharedPrefsHelper.getSetStudyConfigJson(context, null)
             val cfg = StudyConfig.fromJson(rawCfg)
             val hasChannels = cfg.hasYoutubeAllowlist
@@ -262,13 +259,24 @@ object OverlayBuilder {
                 com.mindful.android.services.accessibility.MindfulAccessibilityService::class.java
             )
             studyModeBtn.visibility = View.VISIBLE
-            studyModeBtn.text = if (hasChannels && accessibilityRunning) {
-                if (cfg.youtubeStudyEnabled) "Continue in Study Mode" else "Switch to Study Mode"
+            studyModeBtn.text = if (state.type == RestrictionType.YOUTUBE_STUDY) {
+                "Open YouTube Search (Study Mode)"
+            } else if (hasChannels && accessibilityRunning) {
+                if (cfg.youtubeStudyEnabled) "Continue in YouTube Study Mode" else "Switch to YouTube Study Mode"
             } else {
                 "Enable YouTube Study Mode"
             }
             studyModeBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
+                    if (state.type == RestrictionType.YOUTUBE_STUDY) {
+                        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                            setPackage(packageName)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        AppUtils.launchActivitySafely(context, searchIntent)
+                        dismissOverlay.invoke()
+                        return@runOnMainThread
+                    }
                     if (hasChannels && accessibilityRunning) {
                         if (!cfg.youtubeStudyEnabled) {
                             SharedPrefsHelper.getSetStudyConfigJson(
@@ -281,10 +289,18 @@ object OverlayBuilder {
                             DateTimeUtils.todayDateKey()
                         )
                         onRefreshYoutubeStudy?.invoke()
+                        com.mindful.android.services.accessibility.MindfulAccessibilityService.grantNavigationGraceStatic(1_200L)
                         dismissOverlay.invoke()
+                        if (cfg.youtubeBlockHomeScreen) {
+                            val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+                                setPackage(packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(searchIntent) }
+                        }
                         android.widget.Toast.makeText(
                             context,
-                            "YouTube Study Mode active — approved study channels only.",
+                            "YouTube Study Mode active — approved study channels & search only.",
                             android.widget.Toast.LENGTH_LONG
                         ).show()
                     } else {

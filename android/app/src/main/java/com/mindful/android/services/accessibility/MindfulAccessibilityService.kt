@@ -97,7 +97,10 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     )
     private var lastBlockElapsed = -500L
     private var lastRecentsBlockElapsed = -1000L
+    private var lastPowerMenuBlockElapsed = -1000L
     private var bottomShieldView: android.view.View? = null
+    private var blackoutShieldRequested: Boolean = false
+    private lateinit var floatingToolsManager: FocusFloatingToolsManager
     private val metadataHandler = Handler(Looper.getMainLooper())
     private var retryPackage: String? = null
     private data class EventTarget(val packageName: String, val windowId: Int)
@@ -157,11 +160,13 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             studyContentManager = studyContentManager,
             blockedContentGoBack = { action, msg -> goBackWithToast(action, msg) }
         )
+        floatingToolsManager = FocusFloatingToolsManager(context = this)
 
         // Register shared prefs listener and load data
         SharedPrefsHelper.registerUnregisterListenerToListenablePrefs(this, true, this)
         wellbeing = SharedPrefsHelper.getSetWellBeingSettings(this, null)
         studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
+        floatingToolsManager.start(studyConfig)
 
         // Register listener for install and uninstall events
         deviceAppsChangedReceiver.register(this)
@@ -187,7 +192,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
             ACTION_SET_BOTTOM_SHIELD -> {
                 val show = intent.getBooleanExtra(EXTRA_SHOW_BOTTOM_SHIELD, false)
-                setBottomTouchShieldVisible(show)
+                blackoutShieldRequested = show
+                syncBottomTouchShield()
             }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -202,6 +208,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         }
         refreshServiceConfig()
         trackingManager.stopManualTracking()
+        syncBottomTouchShield()
         Log.d(TAG, "onCreate: Accessibility service started successfully")
         super.onServiceConnected()
     }
@@ -222,6 +229,9 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             }
             if (!desiredEvents.contains(event.eventType)) return
             val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
+            if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, event.source)) {
+                return
+            }
             if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
                 return
             }
@@ -252,6 +262,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
                     // Broadcast event
                     trackingManager.onNewEvent(eventPackageName)
+
+                    // Dismiss Power Off / Restart menu during active focus/lock modes
+                    if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, node)) {
+                        return@submit
+                    }
 
                     // Intercept Recent Apps / Overview / Home swipe-up during Offline Mode or Focus Blackout Mode
                     if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
@@ -335,26 +350,114 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         }
     }
 
-    private fun setBottomTouchShieldVisible(show: Boolean) {
+    private fun isAnyStrictFocusActive(): Boolean {
+        val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+        val onPomodoroBreak = if (SharedPrefsHelper.isFocusSessionActive(this)) {
+            com.mindful.android.models.PomodoroState
+                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+                ?.reconcile(System.currentTimeMillis())
+                ?.phase == "breakTime"
+        } else false
+        val focusEnforcing = SharedPrefsHelper.isFocusSessionActive(this) && !onPomodoroBreak
+        val ankiEnforcing = SharedPrefsHelper.isMorningAnkiLockActive(this)
+        return offlineEnforcing || focusEnforcing || ankiEnforcing
+    }
+
+    private fun handlePowerMenuBlockIfNeeded(
+        packageName: String,
+        className: String?,
+        node: AccessibilityNodeInfo?,
+    ): Boolean {
+        if (!studyConfig.blockPowerMenuDuringFocus) return false
+        if (packageName != com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE && packageName != "android") {
+            return false
+        }
+        if (!isAnyStrictFocusActive()) return false
+
+        val cls = className?.lowercase().orEmpty()
+        val classLooksLikePowerMenu = cls.contains("globalactions") ||
+            cls.contains("powerdialog") ||
+            cls.contains("powermenu") ||
+            cls.contains("shutdowndialog") ||
+            cls.contains("rebootdialog")
+
+        val textLooksLikePowerMenu = if (!classLooksLikePowerMenu && node != null) {
+            runCatching {
+                val hasPowerOff = node.findAccessibilityNodeInfosByText("Power off").isNotEmpty() ||
+                    node.findAccessibilityNodeInfosByText("Shut down").isNotEmpty()
+                val hasRestart = node.findAccessibilityNodeInfosByText("Restart").isNotEmpty() ||
+                    node.findAccessibilityNodeInfosByText("Reboot").isNotEmpty()
+                hasPowerOff && hasRestart
+            }.getOrDefault(false)
+        } else false
+
+        if (!classLooksLikePowerMenu && !textLooksLikePowerMenu) return false
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastPowerMenuBlockElapsed <= 400L) return true
+        lastPowerMenuBlockElapsed = now
+
+        metadataHandler.post {
+            if (!destroyed) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                }
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                Toast.makeText(
+                    this@MindfulAccessibilityService,
+                    "Power menu is paused during your focus session.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        return true
+    }
+
+    private fun syncBottomTouchShield() {
+        val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L &&
+            studyConfig.offlineBlockRecents
+        val onPomodoroBreak = if (SharedPrefsHelper.isFocusSessionActive(this)) {
+            com.mindful.android.models.PomodoroState
+                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+                ?.reconcile(System.currentTimeMillis())
+                ?.phase == "breakTime"
+        } else false
+        val focusBlackout = studyConfig.focusBlackoutLauncherEnabled &&
+            SharedPrefsHelper.isFocusSessionActive(this) &&
+            !onPomodoroBreak
+        val shouldPersistInApps = studyConfig.keepBottomBarBlockedInApps && (offlineEnforcing || focusBlackout)
+        val shouldShow = blackoutShieldRequested || shouldPersistInApps
+        setBottomTouchShieldVisible(shouldShow, fullHeight = blackoutShieldRequested)
+    }
+
+    private var lastShieldHeightPx: Int = -1
+
+    private fun setBottomTouchShieldVisible(show: Boolean, fullHeight: Boolean = true) {
         ThreadUtils.runOnMainThread {
-            if (destroyed) {
+            if (destroyed || !show) {
                 removeBottomTouchShield()
                 return@runOnMainThread
             }
-            if (!show) {
-                removeBottomTouchShield()
-                return@runOnMainThread
+            val density = resources.displayMetrics.density
+            val isTablet = resources.configuration.smallestScreenWidthDp >= 600
+            val navBarResId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            val navBarPx = if (navBarResId > 0) resources.getDimensionPixelSize(navBarResId) else 0
+            val shieldHeight = if (fullHeight) {
+                maxOf(navBarPx + (24 * density).toInt(), ((if (isTablet) 76 else 60) * density).toInt())
+            } else {
+                maxOf(navBarPx + (12 * density).toInt(), (36 * density).toInt())
             }
-            if (bottomShieldView != null) return@runOnMainThread
+
+            if (bottomShieldView != null && lastShieldHeightPx == shieldHeight) return@runOnMainThread
+            removeBottomTouchShield()
             runCatching {
                 val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
-                val density = resources.displayMetrics.density
-                val navBarResId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
-                val navBarPx = if (navBarResId > 0) resources.getDimensionPixelSize(navBarResId) else 0
-                val shieldHeight = maxOf(navBarPx + (20 * density).toInt(), (56 * density).toInt())
-
                 val shield = android.view.View(this).apply {
-                    setBackgroundColor(android.graphics.Color.BLACK)
+                    setBackgroundColor(
+                        if (fullHeight) android.graphics.Color.BLACK else android.graphics.Color.argb(180, 0, 0, 0)
+                    )
                     isClickable = true
                     isFocusable = false
                     setOnTouchListener { _, _ -> true }
@@ -366,12 +469,13 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                         android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    android.graphics.PixelFormat.OPAQUE
+                    if (fullHeight) android.graphics.PixelFormat.OPAQUE else android.graphics.PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
                 }
                 wm.addView(shield, params)
                 bottomShieldView = shield
+                lastShieldHeightPx = shieldHeight
             }.onFailure { e ->
                 Log.w(TAG, "Unable to attach bottom touch shield overlay", e)
             }
@@ -381,6 +485,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private fun removeBottomTouchShield() {
         val shield = bottomShieldView ?: return
         bottomShieldView = null
+        lastShieldHeightPx = -1
         runCatching {
             val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
             wm.removeViewImmediate(shield)
@@ -602,6 +707,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
                 studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
                 refreshServiceConfig()
+                if (::floatingToolsManager.isInitialized) floatingToolsManager.updateConfig(studyConfig)
+                syncBottomTouchShield()
             }
         }
     }
@@ -613,6 +720,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         try {
             destroyed = true
             removeBottomTouchShield()
+            if (::floatingToolsManager.isInitialized) floatingToolsManager.dispose()
             metadataHandler.removeCallbacksAndMessages(null)
             executorService.shutdownNow()
             trackingManager.startManualTracking()

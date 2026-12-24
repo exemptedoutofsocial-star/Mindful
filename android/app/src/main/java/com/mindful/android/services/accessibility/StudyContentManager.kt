@@ -116,6 +116,7 @@ class StudyContentManager(
     private val instagramMetadataRetryCount = AtomicInteger(0)
     private var lastYoutubeRetryMs = -500L
     private var lastInstagramRetryMs = -500L
+    private var lastHomeRedirectMs = -2000L
 
     // Cache the most recently verified approved video so rotating to fullscreen
     // (where YouTube hides the metadata/subscribe row) keeps playing smoothly.
@@ -127,6 +128,129 @@ class StudyContentManager(
             node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
                 .any { it.isVisibleToUser }
         }.getOrDefault(false)
+
+    private fun isYoutubeSearchSurface(node: AccessibilityNodeInfo, packageName: String): Boolean {
+        val searchIds = listOf("search_edit_text", "search_results", "search_box", "voice_search")
+        if (searchIds.any { hasVisibleViewId(node, packageName, it) }) return true
+        return runCatching {
+            val editable = mutableListOf<AccessibilityNodeInfo>()
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 120) {
+                val cur = queue.removeFirst()
+                visited++
+                if (cur.isVisibleToUser && cur.isEditable) {
+                    editable.add(cur)
+                    break
+                }
+                val count = cur.childCount.coerceAtMost(16)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            editable.isNotEmpty()
+        }.getOrDefault(false)
+    }
+
+    private fun isYoutubeHomeFeedOpen(node: AccessibilityNodeInfo, packageName: String): Boolean {
+        val hasPivotBar = hasVisibleViewId(node, packageName, "pivot_bar") ||
+            hasVisibleViewId(node, packageName, "bottom_bar")
+        if (!hasPivotBar) return false
+        val homeSelected = runCatching {
+            val candidates = ArrayDeque<AccessibilityNodeInfo>()
+            candidates.add(node)
+            var visited = 0
+            var foundHomeSelected = false
+            while (candidates.isNotEmpty() && visited < 180) {
+                val cur = candidates.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser) continue
+                val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val txt = cur.text?.toString()?.trim()?.lowercase().orEmpty()
+                if (cur.isSelected && (desc == "home" || txt == "home")) {
+                    foundHomeSelected = true
+                    break
+                }
+                val count = cur.childCount.coerceAtMost(18)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { candidates.addLast(it) }
+                }
+            }
+            foundHomeSelected
+        }.getOrDefault(false)
+        if (homeSelected) return true
+        // Secondary signal: main feed list visible with pivot bar and no watch/search surface
+        return hasVisibleViewId(node, packageName, "results") &&
+            hasVisibleViewId(node, packageName, "chip_cloud")
+    }
+
+    private fun redirectYoutubeHomeToSearch(node: AccessibilityNodeInfo, packageName: String): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastHomeRedirectMs < 1_400L) return true
+        lastHomeRedirectMs = now
+
+        // Strategy 1: Tap YouTube's visible Search button directly
+        val clickedSearch = runCatching {
+            val searchButtonIds = listOf("menu_search", "search_button", "search_icon", "toolbar_search")
+            for (id in searchButtonIds) {
+                val btn = node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .firstOrNull { it.isVisibleToUser && it.isClickable }
+                if (btn != null && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return@runCatching true
+                }
+            }
+            // Fallback BFS for contentDescription == "Search"
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(node)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 160) {
+                val cur = queue.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser) continue
+                val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                if (desc == "search" || desc == "search youtube") {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@runCatching true
+                    }
+                    val parent = cur.parent
+                    if (parent != null && parent.isClickable &&
+                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ) {
+                        return@runCatching true
+                    }
+                }
+                val count = cur.childCount.coerceAtMost(18)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            false
+        }.getOrDefault(false)
+
+        if (clickedSearch) {
+            Log.d(TAG, "redirectYoutubeHomeToSearch: Tapped Search button")
+            return true
+        }
+
+        // Strategy 2: Open YouTube Search intent directly
+        val launchedSearch = runCatching {
+            val searchIntent = android.content.Intent(android.content.Intent.ACTION_SEARCH).apply {
+                setPackage(packageName)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(searchIntent)
+            true
+        }.getOrDefault(false)
+
+        if (!launchedSearch) {
+            onBlocked(
+                "YOUTUBE_STUDY_HOME",
+                "YouTube Home feed is blocked in Study Mode. Use Search to open approved study channels."
+            )
+        }
+        return true
+    }
 
     private fun extractVideoTitle(node: AccessibilityNodeInfo, packageName: String): String? {
         for (id in YOUTUBE_TITLE_VIEW_IDS) {
@@ -296,7 +420,7 @@ class StudyContentManager(
     }
 
     /**
-     * Checks YouTube Study Mode for a video watch screen.
+     * Checks YouTube Study Mode for Home-screen blocking (search-only) and watch screens.
      * Independent from Mindful's Shorts blocking.
      */
     @Synchronized
@@ -318,6 +442,13 @@ class StudyContentManager(
                 hasVisibleViewId(node, packageName, "player_view")
         if (!isWatchScreen) {
             resetYoutubeMetadataRetries()
+            // Inbuilt YouTube Home Screen Blocker: redirect Home feed straight to Search
+            if (studyConfig.youtubeBlockHomeScreen &&
+                !isYoutubeSearchSurface(node, packageName) &&
+                isYoutubeHomeFeedOpen(node, packageName)
+            ) {
+                redirectYoutubeHomeToSearch(node, packageName)
+            }
             return
         }
 

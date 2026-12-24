@@ -108,6 +108,11 @@ class FocusSessionService : Service() {
         }
         handler.removeCallbacks(abandonUnboundStart)
         try {
+            if (SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L) {
+                Log.w(TAG, "startFocusSession: Blocked because Offline Learning mode is active")
+                stopSelf()
+                return
+            }
             val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
             val linkedPomodoro = pomodoro?.matchesFocusSession(focusSession) == true
             val studyCfg = com.mindful.android.models.StudyConfig.fromJson(

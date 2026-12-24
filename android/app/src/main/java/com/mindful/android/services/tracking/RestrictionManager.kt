@@ -270,10 +270,12 @@ class RestrictionManager(
             resetCache()
         }
 
-        // Precedence 1: Offline Learning Lockout (respects 5-min Emergency Pause when outside Invincible Mode)
+        val ytStudyBypass = isYoutubeStudyBypassActive(packageName)
+
+        // Precedence 1: Offline Learning Lockout (respects 5-min Emergency Pause and active YouTube Study Mode)
         if (isOfflineEnforcingNow()) {
             val allowlist = SharedPrefsHelper.getOfflineLearningAllowlist(context)
-            if (packageName !in allowlist) {
+            if (packageName !in allowlist && !ytStudyBypass) {
                 return RestrictionState(
                     type = RestrictionType.OFFLINE_LEARNING,
                     detail = "Offline Learning lockout is active. Only allowlisted study apps are accessible.",
@@ -283,10 +285,11 @@ class RestrictionManager(
             }
         }
 
-        // Precedence 2: Mandatory Morning Anki Lock
+        // Precedence 2: Mandatory Morning Anki Lock (allows YouTube Study Mode when explicitly switched)
         if (isMorningAnkiLocked()) {
             val ankiAllowed = packageName == AppConstants.ANKIDROID_PACKAGE ||
-                    packageName in studyConfig.morningAnkiAllowlist
+                    packageName in studyConfig.morningAnkiAllowlist ||
+                    ytStudyBypass
             if (!ankiAllowed) {
                 val due = SharedPrefsHelper.getSetAnkiLastDueCount(context, null)
                 val detail = if (due > 0) {
@@ -316,8 +319,6 @@ class RestrictionManager(
                 actionLabel = "Open Focus Launcher",
             )
         }
-
-        val ytStudyBypass = isYoutubeStudyBypassActive(packageName)
 
         // Precedence 3b & 4: Focus (relaxed on Pomodoro break), Bedtime, Cached
         val alreadyRestrictedState = evaluateIfAlreadyRestricted(packageName, ytStudyBypass)
@@ -406,8 +407,10 @@ class RestrictionManager(
             SharedPrefsHelper.saveAppsLaunchCount(context, launchCountDateKey, appsLaunchCount)
         }
 
-        // Precedence 6b: Evaluate active periods
-        evaluateActivePeriodLimit(restriction, futureStates)?.let { return it }
+        // Precedence 6b: Evaluate active periods (skipped only when YouTube Study Mode bypass is active)
+        if (!ytStudyBypass) {
+            evaluateActivePeriodLimit(restriction, futureStates)?.let { return it }
+        }
 
         // Precedence 6c: Evaluate screen time (skipped only when YouTube Study Mode bypass is active)
         if (!ytStudyBypass) {
@@ -423,12 +426,12 @@ class RestrictionManager(
         ytStudyBypass: Boolean = false,
     ): RestrictionState? {
         return when {
-            !isFocusOnBreak && focusedApps.contains(packageName) -> RestrictionState(
+            !isFocusOnBreak && !ytStudyBypass && focusedApps.contains(packageName) -> RestrictionState(
                 type = RestrictionType.FOCUS,
                 detail = "Blocked by your active Focus session.",
             )
 
-            bedtimeApps.contains(packageName) -> RestrictionState(
+            !ytStudyBypass && bedtimeApps.contains(packageName) -> RestrictionState(
                 type = RestrictionType.BEDTIME,
                 detail = "Blocked by your Bedtime schedule.",
             )
@@ -437,7 +440,11 @@ class RestrictionManager(
                 val cached = alreadyRestrictedApps[packageName]
                 if (ytStudyBypass && (cached?.type == RestrictionType.APP_TIMER ||
                         cached?.type == RestrictionType.GROUP_TIMER ||
-                        cached?.type == RestrictionType.LAUNCH_COUNT)) {
+                        cached?.type == RestrictionType.LAUNCH_COUNT ||
+                        cached?.type == RestrictionType.FOCUS ||
+                        cached?.type == RestrictionType.BEDTIME ||
+                        cached?.type == RestrictionType.APP_ACTIVE_PERIOD ||
+                        cached?.type == RestrictionType.GROUP_ACTIVE_PERIOD)) {
                     null
                 } else {
                     cached

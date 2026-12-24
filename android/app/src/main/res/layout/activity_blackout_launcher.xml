@@ -77,7 +77,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="80dp"
+        android:layout_marginBottom="96dp"
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingHorizontal="20dp">
@@ -150,11 +150,11 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Local Bottom Edge Touch-Absorbing Guard -->
+    <!-- Local Bottom Edge Touch-Absorbing Guard (covers tablet taskbar/swipe-up bar) -->
     <View
         android:id="@+id/blackout_bottom_guard"
         android:layout_width="match_parent"
-        android:layout_height="64dp"
+        android:layout_height="76dp"
         android:layout_gravity="bottom"
         android:background="#000000"
         android:clickable="true"

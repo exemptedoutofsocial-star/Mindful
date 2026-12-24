@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft glass ambient rim -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:centerColor="#A8EEF2FF"
+                android:endColor="#99DCE8FF"
+                android:startColor="#CCF8FAFF" />
+            <corners android:radius="26dp" />
+            <stroke
+                android:width="1.4dp"
+                android:color="#CCFFFFFF" />
+        </shape>
+    </item>
+    <!-- Top specular glass reflection -->
+    <item
+        android:bottom="42dp"
+        android:left="1.5dp"
+        android:right="1.5dp"
+        android:top="1.5dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#00FFFFFF"
+                android:startColor="#5CFFFFFF" />
+            <corners
+                android:bottomLeftRadius="18dp"
+                android:bottomRightRadius="18dp"
+                android:topLeftRadius="25dp"
+                android:topRightRadius="25dp" />
+        </shape>
+    </item>
+</layer-list>

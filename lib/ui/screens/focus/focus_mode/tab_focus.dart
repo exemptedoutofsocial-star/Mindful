@@ -18,7 +18,9 @@ import 'package:mindful/core/enums/item_position.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/core/extensions/ext_num.dart';
 import 'package:mindful/core/extensions/ext_widget.dart';
+import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/providers/focus/focus_mode_provider.dart';
+import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/ui/common/default_list_tile.dart';
 import 'package:mindful/ui/common/rounded_container.dart';
 import 'package:mindful/ui/common/sliver_active_session_alert.dart';
@@ -107,8 +109,20 @@ class TabFocus extends StatelessWidget {
       return;
     }
 
-    // If no distracting apps selected
-    if (focusMode.focusProfile.distractingApps.isEmpty) {
+    // Mutual exclusivity: prevent running Focus Mode while Offline Mode is active
+    final offlineStatus =
+        await MethodChannelService.instance.getOfflineLearningStatus();
+    if (!context.mounted) return;
+    if (offlineStatus['isActive'] == true) {
+      context.showSnackAlert(
+        "Offline Learning mode is already active. Finish or release it before starting Focus Mode.",
+      );
+      return;
+    }
+
+    // If no distracting apps selected (allow empty if blackout launcher is enabled)
+    final blackoutOn = ref.read(studyConfigProvider).focusBlackoutLauncherEnabled;
+    if (focusMode.focusProfile.distractingApps.isEmpty && !blackoutOn) {
       context.showSnackAlert(
         context.locale.focus_session_minimum_apps_snack_alert,
       );

@@ -13,6 +13,7 @@ data class StudyConfig(
     val allowedYoutubeHandles: Set<String> = emptySet(),
     val allowedYoutubeChannelNames: Set<String> = emptySet(),
     val youtubeBlockUnreadableMetadata: Boolean = false,
+    val youtubeBlockHomeScreen: Boolean = true,
 
     // Chrome Study Allowlist (focus-session policy)
     val chromeStudyAllowlistEnabled: Boolean = false,
@@ -35,9 +36,14 @@ data class StudyConfig(
     val offlineLearningAutoDnd: Boolean = true,
     val offlineLearningAllowlist: Set<String> = emptySet(),
     val offlineBlockRecents: Boolean = true,
+    val keepBottomBarBlockedInApps: Boolean = false,
 
-    // Online / Normal Focus Mode blackout launcher option
+    // Online / Normal Focus Mode blackout launcher & focus safety controls
     val focusBlackoutLauncherEnabled: Boolean = false,
+    val blockPowerMenuDuringFocus: Boolean = true,
+    val autostartOnBoot: Boolean = true,
+    val floatingTimerEnabled: Boolean = true,
+    val floatingBrainDumpEnabled: Boolean = true,
 
     // Morning Planner & Mandatory Anki
     val morningPlannerEnabled: Boolean = false,
@@ -68,7 +74,8 @@ data class StudyConfig(
                 !previous.allowedYoutubeChannelIds.containsAll(allowedYoutubeChannelIds) ||
                 !previous.allowedYoutubeHandles.containsAll(allowedYoutubeHandles) ||
                 !previous.allowedYoutubeChannelNames.containsAll(allowedYoutubeChannelNames) ||
-                (previous.youtubeBlockUnreadableMetadata && !youtubeBlockUnreadableMetadata))) ||
+                (previous.youtubeBlockUnreadableMetadata && !youtubeBlockUnreadableMetadata) ||
+                (previous.youtubeBlockHomeScreen && !youtubeBlockHomeScreen))) ||
             (previous.chromeStudyAllowlistEnabled && (!chromeStudyAllowlistEnabled ||
                 !previous.chromeAllowedSites.containsAll(chromeAllowedSites) ||
                 (previous.chromeBlockUnreadableUrl && !chromeBlockUnreadableUrl))) ||
@@ -82,7 +89,10 @@ data class StudyConfig(
                 hourlyChatLimitMins > previous.hourlyChatLimitMins)) ||
             (previous.offlineLearningAutoDnd && !offlineLearningAutoDnd) ||
             (previous.offlineBlockRecents && !offlineBlockRecents) ||
+            (previous.keepBottomBarBlockedInApps && !keepBottomBarBlockedInApps) ||
             (previous.focusBlackoutLauncherEnabled && !focusBlackoutLauncherEnabled) ||
+            (previous.blockPowerMenuDuringFocus && !blockPowerMenuDuringFocus) ||
+            (previous.autostartOnBoot && !autostartOnBoot) ||
             (previous.morningPlannerEnabled && (!morningPlannerEnabled ||
                 morningPlannerTod != previous.morningPlannerTod)) ||
             (previous.morningAnkiMandatory && (!morningAnkiMandatory ||
@@ -184,6 +194,7 @@ data class StudyConfig(
                         .filter { it.length >= 2 }
                         .toSet(),
                     youtubeBlockUnreadableMetadata = obj.optBoolean("youtubeBlockUnreadableMetadata", false),
+                    youtubeBlockHomeScreen = obj.optBoolean("youtubeBlockHomeScreen", true),
                     chromeStudyAllowlistEnabled = obj.optBoolean("chromeStudyAllowlistEnabled", false),
                     chromeAllowedSites = rawChromeSites
                         .mapNotNull { parseStudyHost(it) }
@@ -204,7 +215,12 @@ data class StudyConfig(
                         obj.optJSONArray("offlineLearningAllowlist")?.toString()
                     ),
                     offlineBlockRecents = obj.optBoolean("offlineBlockRecents", true),
+                    keepBottomBarBlockedInApps = obj.optBoolean("keepBottomBarBlockedInApps", false),
                     focusBlackoutLauncherEnabled = obj.optBoolean("focusBlackoutLauncherEnabled", false),
+                    blockPowerMenuDuringFocus = obj.optBoolean("blockPowerMenuDuringFocus", true),
+                    autostartOnBoot = obj.optBoolean("autostartOnBoot", true),
+                    floatingTimerEnabled = obj.optBoolean("floatingTimerEnabled", true),
+                    floatingBrainDumpEnabled = obj.optBoolean("floatingBrainDumpEnabled", true),
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
                     morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60).coerceIn(0, 1439),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),

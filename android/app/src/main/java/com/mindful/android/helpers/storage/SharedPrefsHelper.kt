@@ -42,6 +42,7 @@ object SharedPrefsHelper {
     const val PREF_KEY_STUDY_CONFIG: String = "studyConfigJson"
     const val PREF_KEY_POMODORO_STATE: String = "pomodoroStateJson"
     const val PREF_KEY_DAILY_TODOS: String = "dailyTodosJson"
+    const val PREF_KEY_STUDY_PROGRESS: String = "studyProgressJson"
 
     private const val PREF_KEY_LAUNCH_COUNTS_DATE = "launchCountsDate"
     private const val PREF_KEY_LAUNCH_COUNTS_MAP = "launchCountsMap"
@@ -647,7 +648,7 @@ object SharedPrefsHelper {
         return mUniquePrefs!!.getInt(PREF_KEY_ANKI_LAST_DUE_COUNT, -1)
     }
 
-    // ==================== DAILY TO-DO ====================
+    // ==================== DAILY TO-DO & STUDY PROGRESS ====================
 
     fun getSetDailyTodosJson(context: Context, json: String?): String {
         checkAndInitializeListenablePrefs(context)
@@ -656,6 +657,61 @@ object SharedPrefsHelper {
         }
         mListenablePrefs!!.edit().putString(PREF_KEY_DAILY_TODOS, json).apply()
         return json
+    }
+
+    @Synchronized
+    fun getSetStudyProgressJson(context: Context, json: String?): String {
+        checkAndInitializeListenablePrefs(context)
+        if (json == null) {
+            return mListenablePrefs!!.getString(PREF_KEY_STUDY_PROGRESS, "{}") ?: "{}"
+        }
+        mListenablePrefs!!.edit().putString(PREF_KEY_STUDY_PROGRESS, json).apply()
+        return json
+    }
+
+    @Synchronized
+    fun appendBrainDumpItemAndAwardXp(context: Context, rawText: String): Boolean {
+        val text = rawText.trim()
+        if (text.isEmpty()) return false
+        checkAndInitializeListenablePrefs(context)
+        return runCatching {
+            val existing = mListenablePrefs!!.getString(PREF_KEY_STUDY_PROGRESS, "{}") ?: "{}"
+            val obj = if (existing.isBlank() || existing == "{}") JSONObject() else JSONObject(existing)
+            val arr = obj.optJSONArray("brainDumpItems") ?: JSONArray()
+            val item = JSONObject().apply {
+                put("id", "${System.currentTimeMillis()}_${(100..999).random()}")
+                put("text", text)
+                put("createdAtMs", System.currentTimeMillis())
+                put("archived", false)
+            }
+            val updated = JSONArray()
+            updated.put(item)
+            for (i in 0 until minOf(arr.length(), 199)) {
+                updated.put(arr.get(i))
+            }
+            obj.put("brainDumpItems", updated)
+            val xp = obj.optInt("xpTotal", 0) + 5
+            obj.put("xpTotal", xp)
+            mListenablePrefs!!.edit().putString(PREF_KEY_STUDY_PROGRESS, obj.toString()).apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun getFloatingBubblePos(context: Context, keyPrefix: String): Pair<Int, Int>? {
+        checkAndInitializeUniquePrefs(context)
+        if (!mUniquePrefs!!.contains("${keyPrefix}_x") || !mUniquePrefs!!.contains("${keyPrefix}_y")) {
+            return null
+        }
+        return mUniquePrefs!!.getInt("${keyPrefix}_x", 0) to
+            mUniquePrefs!!.getInt("${keyPrefix}_y", 0)
+    }
+
+    fun saveFloatingBubblePos(context: Context, keyPrefix: String, x: Int, y: Int) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putInt("${keyPrefix}_x", x)
+            .putInt("${keyPrefix}_y", y)
+            .apply()
     }
 
     // ==================== NATIVE INVINCIBLE MODE & TIME-CHANGE GUARD ====================

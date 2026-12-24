@@ -209,15 +209,151 @@ class PomodoroNotifier extends StateNotifier<PomodoroState> {
   }
 }
 
+final studyProgressProvider =
+    StateNotifierProvider<StudyProgressNotifier, StudyProgress>(
+  (ref) => StudyProgressNotifier(),
+);
+
+class StudyProgressNotifier extends StateNotifier<StudyProgress> {
+  late final Future<void> _ready;
+  Future<void> _pending = Future.value();
+
+  StudyProgressNotifier() : super(const StudyProgress()) {
+    _ready = load();
+  }
+
+  Future<void> load() async {
+    final raw = await MethodChannelService.instance.getStudyProgressJson();
+    if (mounted) {
+      state = StudyProgress.fromJsonString(raw).withUnlockedRewards();
+    }
+  }
+
+  Future<bool> _mutate(StudyProgress Function(StudyProgress) change) {
+    final operation = _pending.then((_) async {
+      await _ready;
+      if (!mounted) return false;
+      // Reload latest so thoughts dumped from the native floating bubble are preserved!
+      final latestRaw = await MethodChannelService.instance.getStudyProgressJson();
+      final base = StudyProgress.fromJsonString(latestRaw);
+      final next = change(base).withUnlockedRewards();
+      final saved = await MethodChannelService.instance
+          .saveStudyProgressJson(jsonEncode(next.toJson()));
+      if (saved && mounted) state = next;
+      return saved;
+    });
+    _pending = operation.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
+    );
+    return operation;
+  }
+
+  Future<bool> recordTodoToggled({
+    required String taskId,
+    required bool nowDone,
+    required String dateKey,
+  }) =>
+      _mutate((p) {
+        final heatmap = Map<String, int>.from(p.todoHeatmap);
+        var xp = p.xpTotal;
+        var rewarded = [...p.rewardedTaskIds];
+        var next = p;
+
+        if (nowDone) {
+          heatmap[dateKey] = (heatmap[dateKey] ?? 0) + 1;
+          // Anti-farming & anti-OCD: award XP once per unique task ID
+          if (!rewarded.contains(taskId)) {
+            xp += 15;
+            rewarded.add(taskId);
+            if (rewarded.length > 500) {
+              rewarded = rewarded.sublist(rewarded.length - 500);
+            }
+          }
+          next = next.withCompassionateActivity(DateTime.now());
+        } else {
+          final current = heatmap[dateKey] ?? 0;
+          if (current <= 1) {
+            heatmap.remove(dateKey);
+          } else {
+            heatmap[dateKey] = current - 1;
+          }
+        }
+        return next.copyWith(
+          todoHeatmap: heatmap,
+          xpTotal: xp,
+          rewardedTaskIds: rewarded,
+        );
+      });
+
+  Future<bool> awardXp(int amount, {bool countStreakActivity = false}) =>
+      _mutate((p) {
+        if (amount <= 0) return p;
+        final base = countStreakActivity
+            ? p.withCompassionateActivity(DateTime.now())
+            : p;
+        return base.copyWith(xpTotal: base.xpTotal + amount);
+      });
+
+  Future<bool> setDailyGoal(int goal) =>
+      _mutate((p) => p.copyWith(dailyTodoGoal: goal.clamp(1, 12).toInt()));
+
+  Future<bool> markDoneForToday() => _mutate((p) {
+        final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+        if (p.doneForTodayDateKey == todayKey) {
+          return p.copyWith(doneForTodayDateKey: '');
+        }
+        // Reward healthy stopping instead of endless perfectionist tweaking.
+        final bonus = p.doneForTodayDateKey == todayKey ? 0 : 10;
+        return p.withCompassionateActivity(DateTime.now()).copyWith(
+              doneForTodayDateKey: todayKey,
+              xpTotal: p.xpTotal + bonus,
+            );
+      });
+
+  Future<bool> setCalmAnchorNote(String note) => _mutate(
+        (p) => p.copyWith(
+          calmAnchorNote: note.trim().isEmpty
+              ? StudyProgress.defaultAnchor
+              : note.trim(),
+        ),
+      );
+
+  Future<bool> addBrainDump(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return Future.value(false);
+    return _mutate((p) {
+      final item = BrainDumpItem(
+        id: '${DateTime.now().microsecondsSinceEpoch}',
+        text: trimmed,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      return p.copyWith(
+        brainDumpItems: [item, ...p.brainDumpItems.take(199)],
+        xpTotal: p.xpTotal + 5,
+      );
+    });
+  }
+
+  Future<bool> archiveBrainDump(String id) => _mutate(
+        (p) => p.copyWith(
+          brainDumpItems: p.brainDumpItems
+              .where((item) => item.id != id)
+              .toList(),
+        ),
+      );
+}
+
 final dailyTodosProvider =
     StateNotifierProvider<DailyTodosNotifier, List<DailyTodoItem>>(
-  (ref) => DailyTodosNotifier(),
+  (ref) => DailyTodosNotifier(ref),
 );
 
 class DailyTodosNotifier extends StateNotifier<List<DailyTodoItem>> {
+  final Ref _ref;
   late final Future<void> _ready;
   Future<void> _pending = Future.value();
-  DailyTodosNotifier() : super([]) {
+  DailyTodosNotifier(this._ref) : super([]) {
     _ready = load();
   }
 
@@ -251,13 +387,46 @@ class DailyTodosNotifier extends StateNotifier<List<DailyTodoItem>> {
       while (tasks.any((task) => task.id == id)) {
         id = '${id}_';
       }
-      return [DailyTodoItem(id: id, title: trimmed, createdAtMs: now.millisecondsSinceEpoch), ...tasks];
+      return [
+        DailyTodoItem(
+          id: id,
+          title: trimmed,
+          createdAtMs: now.millisecondsSinceEpoch,
+        ),
+        ...tasks,
+      ];
     });
   }
 
-  Future<bool> toggleTask(String id) => _mutate((tasks) => tasks
-        .map((t) => t.id == id ? t.copyWith(isDone: !t.isDone) : t)
-        .toList());
+  Future<bool> toggleTask(String id) async {
+    await _ready;
+    if (!mounted) return false;
+    final targetIndex = state.indexWhere((t) => t.id == id);
+    if (targetIndex == -1) return false;
+    final prev = state[targetIndex];
+    final nowDone = !prev.isDone;
+    final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+    final dateKey = nowDone ? todayKey : (prev.completedDateKey ?? todayKey);
 
-  Future<bool> deleteTask(String id) => _mutate((tasks) => tasks.where((t) => t.id != id).toList());
+    final saved = await _mutate((tasks) => tasks
+        .map((t) => t.id == id
+            ? t.copyWith(
+                isDone: nowDone,
+                completedDateKey: nowDone ? todayKey : null,
+                clearCompletedDate: !nowDone,
+              )
+            : t)
+        .toList());
+    if (saved) {
+      await _ref.read(studyProgressProvider.notifier).recordTodoToggled(
+            taskId: id,
+            nowDone: nowDone,
+            dateKey: dateKey,
+          );
+    }
+    return saved;
+  }
+
+  Future<bool> deleteTask(String id) =>
+      _mutate((tasks) => tasks.where((t) => t.id != id).toList());
 }

@@ -21,6 +21,7 @@ import 'package:mindful/core/extensions/ext_widget.dart';
 import 'package:mindful/config/locales.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/l10n/generated/app_localizations.dart';
+import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/providers/system/mindful_settings_provider.dart';
 import 'package:mindful/ui/common/default_list_tile.dart';
 import 'package:mindful/ui/common/rounded_container.dart';
@@ -217,6 +218,33 @@ class TabGeneral extends ConsumerWidget {
         StyledText(context.locale.service_stopping_warning).sliver,
         6.vSliverBox,
         const SliverBatteryPermissionSwitchTile(),
+        DefaultListTile(
+          position: ItemPosition.mid,
+          leadingIcon: FluentIcons.power_20_regular,
+          titleText: "Autostart on device restart",
+          subtitleText:
+              "Automatically resumes Mindful schedules, active Focus sessions, and Offline locks after a reboot.",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.autostartOnBoot),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.autostartOnBoot) {
+              final restricted = await MethodChannelService.instance
+                  .isInvincibleModeRestrictingNow();
+              if (!context.mounted) return;
+              if (restricted) {
+                context.showSnackAlert(
+                  context.locale.invincible_mode_snack_alert,
+                );
+                return;
+              }
+            }
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(autostartOnBoot: !cfg.autostartOnBoot),
+                );
+          },
+        ).sliver,
         DefaultListTile(
           position: ItemPosition.bottom,
           leadingIcon: FluentIcons.leaf_three_20_regular,

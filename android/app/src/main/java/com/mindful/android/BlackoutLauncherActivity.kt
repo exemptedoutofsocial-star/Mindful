@@ -55,6 +55,9 @@ class BlackoutLauncherActivity : AppCompatActivity() {
         const val MODE_FOCUS = "focus"
         private const val EMERGENCY_PAUSE_MS = 5L * 60L * 1000L
 
+        @Volatile
+        var isForeground: Boolean = false
+
         fun createIntent(
             context: Context,
             mode: String,
@@ -178,6 +181,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isForeground = true
         applyImmersiveFullscreen()
         setBottomTouchShield(shouldShowBottomShield())
         populateDock()
@@ -195,12 +199,14 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isForeground = false
         handler.removeCallbacks(ticker)
         setBottomTouchShield(false)
         super.onPause()
     }
 
     override fun onDestroy() {
+        isForeground = false
         setBottomTouchShield(false)
         super.onDestroy()
     }

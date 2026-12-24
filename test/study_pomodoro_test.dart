@@ -127,4 +127,73 @@ void main() {
     expect(restored.allowedYoutubeChannelNames, ['physics wallah', 'khan academy']);
     expect(restored.youtubeBlockUnreadableMetadata, isTrue);
   });
+
+  test('new focus safety, YouTube home block, boot autostart, and floating tools round-trip', () {
+    const defaults = StudyConfig();
+    expect(defaults.youtubeBlockHomeScreen, isTrue);
+    expect(defaults.autostartOnBoot, isTrue);
+    expect(defaults.blockPowerMenuDuringFocus, isTrue);
+    expect(defaults.keepBottomBarBlockedInApps, isFalse);
+    expect(defaults.floatingTimerEnabled, isTrue);
+    expect(defaults.floatingBrainDumpEnabled, isTrue);
+
+    final updated = defaults.copyWith(
+      youtubeBlockHomeScreen: false,
+      autostartOnBoot: false,
+      blockPowerMenuDuringFocus: false,
+      keepBottomBarBlockedInApps: true,
+      floatingTimerEnabled: false,
+      floatingBrainDumpEnabled: false,
+    );
+    final restored = StudyConfig.fromJsonString(jsonEncode(updated.toJson()));
+    expect(restored.youtubeBlockHomeScreen, isFalse);
+    expect(restored.autostartOnBoot, isFalse);
+    expect(restored.blockPowerMenuDuringFocus, isFalse);
+    expect(restored.keepBottomBarBlockedInApps, isTrue);
+    expect(restored.floatingTimerEnabled, isFalse);
+    expect(restored.floatingBrainDumpEnabled, isFalse);
+  });
+
+  test('compassionate streak uses weekly grace days and preserves XP and longest streak', () {
+    final day1 = DateTime(2026, 12, 21); // Monday
+    final day3 = DateTime(2026, 12, 23); // Wednesday (1 missed day -> covered by grace)
+    final day8 = DateTime(2026, 12, 28); // Next Monday (4 missed days -> soft restart)
+
+    final p1 = const StudyProgress(xpTotal: 60).withCompassionateActivity(day1);
+    expect(p1.streakCurrent, 1);
+    expect(p1.streakGraceDaysLeft, 2);
+
+    final p2 = p1.withCompassionateActivity(day3);
+    expect(p2.streakCurrent, 2);
+    expect(p2.streakLongest, 2);
+    expect(p2.streakGraceDaysLeft, 1);
+
+    final p3 = p2.withCompassionateActivity(day8).withUnlockedRewards();
+    expect(p3.streakCurrent, 1);
+    expect(p3.streakLongest, 2);
+    expect(p3.xpTotal, 60);
+    expect(p3.unlockedRewards, containsAll(['first_step', 'calm_catcher']));
+  });
+
+  test('StudyProgress and DailyTodoItem stay backward compatible with old JSON', () {
+    final legacyTodos = DailyTodoItem.listFromJsonString(jsonEncode([
+      {'id': '1', 'title': 'Read chapter 3', 'isDone': false, 'createdAtMs': 123},
+    ]));
+    expect(legacyTodos.length, 1);
+    expect(legacyTodos.first.completedDateKey, isNull);
+
+    final progress = StudyProgress.fromJsonString(jsonEncode({
+      'dailyTodoGoal': 99,
+      'xpTotal': 250,
+      'todoHeatmap': {'2026-12-24': 4, '2026-12-23': 0},
+      'brainDumpItems': [
+        {'id': 'b1', 'text': 'Check exam timetable', 'createdAtMs': 555, 'archived': false},
+      ],
+    }));
+    expect(progress.dailyTodoGoal, 12);
+    expect(progress.level, 3);
+    expect(progress.xpIntoLevel, 50);
+    expect(progress.todoHeatmap, {'2026-12-24': 4});
+    expect(progress.brainDumpItems.single.text, 'Check exam timetable');
+  });
 }

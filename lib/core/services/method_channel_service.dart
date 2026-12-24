@@ -552,6 +552,13 @@ class MethodChannelService {
       await _methodChannel.invokeMethod<bool>('saveDailyTodosJson', json) ??
       false;
 
+  Future<String> getStudyProgressJson() async =>
+      await _methodChannel.invokeMethod<String>('getStudyProgressJson') ?? '{}';
+
+  Future<bool> saveStudyProgressJson(String json) async =>
+      await _methodChannel.invokeMethod<bool>('saveStudyProgressJson', json) ??
+      false;
+
   Future<bool> updateInvincibleModeState({
     required bool isOn,
     required int windowStartTod,

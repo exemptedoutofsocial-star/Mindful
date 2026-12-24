@@ -279,6 +279,12 @@ class FgMethodCallHandler(
 
             "updateFocusSession" -> {
                 val focusSession = FocusSession.fromJson(call.arguments() ?: "")
+                if (!focusServiceConn.isActive &&
+                    SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
+                ) {
+                    result.success(false)
+                    return
+                }
                 if (focusServiceConn.isActive) {
                     result.success(focusServiceConn.service?.updateFocusSession(focusSession) == true)
                     return
@@ -638,6 +644,11 @@ class FgMethodCallHandler(
             }
 
             "startOfflineLearningLockout" -> {
+                // Enforce mutual exclusivity: do not start Offline Mode while online Focus/Pomodoro is active
+                if (SharedPrefsHelper.isFocusSessionActive(context)) {
+                    result.success(mapOf("error" to "FOCUS_ACTIVE"))
+                    return
+                }
                 // An active lockout cannot be replaced with a shorter duration or wider allowlist.
                 if (SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L) {
                     result.success(mapOf(
@@ -815,6 +826,21 @@ class FgMethodCallHandler(
                     return
                 }
                 SharedPrefsHelper.getSetDailyTodosJson(context, json)
+                DailyTodoWidgetProvider.refreshAll(context)
+                result.success(true)
+            }
+
+            "getStudyProgressJson" -> {
+                result.success(SharedPrefsHelper.getSetStudyProgressJson(context, null))
+            }
+
+            "saveStudyProgressJson" -> {
+                val json = call.arguments<String>()
+                if (json == null || runCatching { org.json.JSONObject(json) }.isFailure) {
+                    result.success(false)
+                    return
+                }
+                SharedPrefsHelper.getSetStudyProgressJson(context, json)
                 DailyTodoWidgetProvider.refreshAll(context)
                 result.success(true)
             }

@@ -52,35 +52,71 @@ class DeviceBootReceiver : BroadcastReceiver() {
                     // Reschedule midnight reset task and morning planner
                     AlarmTasksSchedulingHelper.scheduleMidnightResetTask(context, false)
                     AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
-                    if (SharedPrefsHelper.getOfflineLearningEndWallMs(context) > 0L) {
+
+                    val studyCfg = com.mindful.android.models.StudyConfig.fromJson(
+                        SharedPrefsHelper.getSetStudyConfigJson(context, null)
+                    )
+                    val offlineActive = SharedPrefsHelper.getOfflineLearningEndWallMs(context) > 0L &&
+                        SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
+                    val focusActive = SharedPrefsHelper.isFocusSessionActive(context) ||
+                        SharedPrefsHelper.getSetPomodoroFocusSessionJson(context).isNotBlank()
+
+                    if (offlineActive) {
                         val remaining = SharedPrefsHelper.getOfflineLearningRemainingMs(context)
-                        if (remaining > 0L) {
-                            SharedPrefsHelper.setOfflineLearningLockout(
+                        SharedPrefsHelper.setOfflineLearningLockout(
+                            context,
+                            SharedPrefsHelper.getOfflineLearningEndWallMs(context),
+                            android.os.SystemClock.elapsedRealtime() + remaining,
+                            SharedPrefsHelper.getOfflineLearningAllowlist(context),
+                        )
+                        runCatching {
+                            androidx.core.content.ContextCompat.startForegroundService(
                                 context,
-                                SharedPrefsHelper.getOfflineLearningEndWallMs(context),
-                                android.os.SystemClock.elapsedRealtime() + remaining,
-                                SharedPrefsHelper.getOfflineLearningAllowlist(context),
+                                Intent(context, com.mindful.android.services.tracking.MindfulTrackerService::class.java)
+                                    .setAction(com.mindful.android.generics.ServiceBinder.ACTION_START_MINDFUL_SERVICE)
                             )
-                            runCatching {
-                                androidx.core.content.ContextCompat.startForegroundService(context,
-                                    Intent(context, com.mindful.android.services.tracking.MindfulTrackerService::class.java)
-                                        .setAction(com.mindful.android.generics.ServiceBinder.ACTION_START_MINDFUL_SERVICE))
-                            }.onFailure { Log.w(TAG, "Could not restart Offline Learning tracker", it) }
-                        }
+                        }.onFailure { Log.w(TAG, "Could not restart Offline Learning tracker", it) }
                         com.mindful.android.receivers.alarm.OfflineLearningExpiryReceiver.schedule(context)
+                        if (studyCfg.autostartOnBoot) {
+                            val launcherIntent = com.mindful.android.BlackoutLauncherActivity.createIntent(
+                                context,
+                                com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+                            )
+                            com.mindful.android.utils.AppUtils.launchActivitySafely(context, launcherIntent)
+                        }
+                    } else if (SharedPrefsHelper.getOfflineLearningEndWallMs(context) > 0L) {
+                        com.mindful.android.receivers.alarm.OfflineLearningExpiryReceiver.schedule(context)
+                    } else if (focusActive && studyCfg.autostartOnBoot) {
+                        runCatching {
+                            androidx.core.content.ContextCompat.startForegroundService(
+                                context,
+                                Intent(context, com.mindful.android.services.timer.FocusSessionService::class.java)
+                                    .setAction(com.mindful.android.generics.ServiceBinder.ACTION_START_MINDFUL_SERVICE)
+                            )
+                        }.onFailure { Log.w(TAG, "Could not restart Focus session service", it) }
+                        if (studyCfg.focusBlackoutLauncherEnabled) {
+                            val launcherIntent = com.mindful.android.BlackoutLauncherActivity.createIntent(
+                                context,
+                                com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
+                            )
+                            com.mindful.android.utils.AppUtils.launchActivitySafely(context, launcherIntent)
+                        }
                     }
 
-                    // Queue a one-time work request to execute BootWorker tasks
-                    WorkManager.getInstance(context).enqueueUniqueWork(
-                        TAG, ExistingWorkPolicy.KEEP,
-                        OneTimeWorkRequest
-                            .Builder(FlutterBgExecutionWorker::class.java)
-                            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                            .setInputData(
-                                Data.Builder().putString(FLUTTER_TASK_ID, "onBootOrAppUpdate")
-                                    .build()
-                            ).build()
-                    )
+                    // Queue a one-time work request to execute BootWorker tasks when autostart is enabled
+                    // or when a lock/session must be recovered.
+                    if (studyCfg.autostartOnBoot || offlineActive || focusActive) {
+                        WorkManager.getInstance(context).enqueueUniqueWork(
+                            TAG, ExistingWorkPolicy.KEEP,
+                            OneTimeWorkRequest
+                                .Builder(FlutterBgExecutionWorker::class.java)
+                                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                                .setInputData(
+                                    Data.Builder().putString(FLUTTER_TASK_ID, "onBootOrAppUpdate")
+                                        .build()
+                                ).build()
+                        )
+                    }
                 } catch (e: Exception) {
                     SharedPrefsHelper.insertCrashLogToPrefs(context, e)
                     Log.e(TAG, "onReceive: Something went wrong!", e)
