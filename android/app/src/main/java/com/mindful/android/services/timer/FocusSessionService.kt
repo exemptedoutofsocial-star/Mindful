@@ -110,7 +110,10 @@ class FocusSessionService : Service() {
         try {
             val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
             val linkedPomodoro = pomodoro?.matchesFocusSession(focusSession) == true
-            if (focusSession.distractingApps.isEmpty() && !linkedPomodoro) {
+            val studyCfg = com.mindful.android.models.StudyConfig.fromJson(
+                SharedPrefsHelper.getSetStudyConfigJson(this, null)
+            )
+            if (focusSession.distractingApps.isEmpty() && !linkedPomodoro && !studyCfg.focusBlackoutLauncherEnabled) {
                 stopSelf()
                 return
             }
@@ -122,6 +125,7 @@ class FocusSessionService : Service() {
                 active = true,
                 startWallMs = focusSession.startTimeMsEpoch,
                 durationSecs = focusSession.durationSecs,
+                distractingApps = focusSession.distractingApps,
             )
             if (isPomodoroSession) {
                 SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, focusSession.toJson())
@@ -238,6 +242,13 @@ class FocusSessionService : Service() {
                     !session.distractingApps.containsAll(current.distractingApps)))) return false
         val updated = current.copy(distractingApps = session.distractingApps)
         this.session = updated
+        SharedPrefsHelper.setFocusSessionMeta(
+            this,
+            active = true,
+            startWallMs = updated.startTimeMsEpoch,
+            durationSecs = updated.durationSecs,
+            distractingApps = updated.distractingApps,
+        )
         if (isPomodoroSession) {
             SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, updated.toJson())
         }

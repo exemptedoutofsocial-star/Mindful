@@ -256,7 +256,7 @@ object OverlayBuilder {
         if (isYoutubeLimitHit) {
             val rawCfg = SharedPrefsHelper.getSetStudyConfigJson(context, null)
             val cfg = StudyConfig.fromJson(rawCfg)
-            val hasChannels = cfg.allowedYoutubeChannelIds.isNotEmpty() || cfg.allowedYoutubeHandles.isNotEmpty()
+            val hasChannels = cfg.hasYoutubeAllowlist
             val accessibilityRunning = com.mindful.android.utils.Utils.isServiceRunning(
                 context,
                 com.mindful.android.services.accessibility.MindfulAccessibilityService::class.java

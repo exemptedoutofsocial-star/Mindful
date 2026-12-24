@@ -179,7 +179,7 @@ class RestrictionManager(
     private fun isYoutubeStudyBypassActive(packageName: String): Boolean {
         if (!isYoutubePackage(packageName)) return false
         if (!studyConfig.youtubeStudyEnabled) return false
-        if (studyConfig.allowedYoutubeChannelIds.isEmpty() && studyConfig.allowedYoutubeHandles.isEmpty()) {
+        if (!studyConfig.hasYoutubeAllowlist) {
             return false
         }
         if (SharedPrefsHelper.getSetYoutubeStudyBypassDateKey(context, null) != DateTimeUtils.todayDateKey()) {

@@ -22,10 +22,51 @@ class StudyContentManager(
 ) {
     companion object {
         private const val TAG = "Mindful.StudyContentManager"
-        private const val MAX_YOUTUBE_METADATA_RETRIES = 3
-        // Display names and owner descriptions are user-controlled text, not identity.
-        private const val YOUTUBE_HANDLE_ID = "channel_handle"
-        private const val YOUTUBE_CHANNEL_ID = "channel_id"
+        private const val MAX_YOUTUBE_METADATA_RETRIES = 5
+        private const val MAX_BFS_NODES = 280
+        private const val FULLSCREEN_APPROVAL_TTL_MS = 30L * 60L * 1000L
+
+        // Known YouTube channel/owner view IDs (legacy + modern + forks like ReVanced/NewPipe/SmartTube)
+        private val YOUTUBE_OWNER_VIEW_IDS = listOf(
+            "channel_handle",
+            "channel_id",
+            "channel_name",
+            "owner",
+            "owner_name",
+            "owner_container",
+            "channel_title",
+            "video_owner",
+            "channel_attribution",
+            "compact_channel_bar",
+            "subscribe_button",
+            "channel_bar",
+            "watch_metadata_owner",
+            "author",
+            "uploader",
+        )
+        private val YOUTUBE_AD_VIEW_IDS = listOf(
+            "ad_badge",
+            "skip_ad_button",
+            "ad_progress_text",
+            "ad_countdown",
+            "ad_info_icon",
+            "sponsored_badge",
+        )
+        private val YOUTUBE_TITLE_VIEW_IDS = listOf(
+            "title",
+            "video_title",
+            "player_video_title_view",
+        )
+        private val YOUTUBE_EXCLUDED_ID_HINTS = listOf(
+            "comment",
+            "composer",
+            "input",
+            "search_edit",
+            "description_content",
+            "expanded_description",
+            "related",
+            "playlist",
+        )
 
         // Known Instagram view IDs for inbox/threads vs distracting surfaces
         private val IG_DM_VIEW_IDS = listOf(
@@ -44,11 +85,31 @@ class StudyContentManager(
             "feed_timeline_container",        // Home Feed
             "main_feed_recycler_view",        // Home Feed
         )
+
         private val YOUTUBE_CHANNEL_ID_REGEX = Regex("UC[a-zA-Z0-9_-]{22}")
         private val YOUTUBE_HANDLE_REGEX = Regex("@[a-zA-Z0-9._-]{3,30}")
+        private val SUBSCRIBE_LABEL_REGEX = Regex(
+            "(?:unsubscribe from|subscribed to|subscribe to|go to channel|navigate to channel|visit channel|join)\\s+([^.,\\n]{2,80})",
+            RegexOption.IGNORE_CASE
+        )
 
         // Shared across service + FgMethodCallHandler so the UI can display live classification status
         val variantSupportStatus = ConcurrentHashMap<String, String>()
+    }
+
+    private data class ExtractedYoutubeIdentity(
+        val channelIds: Set<String> = emptySet(),
+        val handles: Set<String> = emptySet(),
+        val channelNames: Set<String> = emptySet(),
+    ) {
+        val isEmpty: Boolean
+            get() = channelIds.isEmpty() && handles.isEmpty() && channelNames.isEmpty()
+
+        fun displayLabel(): String =
+            handles.firstOrNull()
+                ?: channelNames.firstOrNull()
+                ?: channelIds.firstOrNull()
+                ?: "unknown channel"
     }
 
     private val youtubeMetadataRetryCount = AtomicInteger(0)
@@ -56,10 +117,187 @@ class StudyContentManager(
     private var lastYoutubeRetryMs = -500L
     private var lastInstagramRetryMs = -500L
 
+    // Cache the most recently verified approved video so rotating to fullscreen
+    // (where YouTube hides the metadata/subscribe row) keeps playing smoothly.
+    private var lastApprovedVideoTitle: String? = null
+    private var lastApprovedAtMs: Long = 0L
+
+    private fun hasVisibleViewId(node: AccessibilityNodeInfo, packageName: String, id: String): Boolean =
+        runCatching {
+            node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                .any { it.isVisibleToUser }
+        }.getOrDefault(false)
+
+    private fun extractVideoTitle(node: AccessibilityNodeInfo, packageName: String): String? {
+        for (id in YOUTUBE_TITLE_VIEW_IDS) {
+            val found = runCatching {
+                node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .firstOrNull { it.isVisibleToUser && !it.text.isNullOrBlank() }
+                    ?.text?.toString()?.trim()
+            }.getOrNull()
+            if (!found.isNullOrBlank() && found.length >= 3) return found
+        }
+        return null
+    }
+
+    private fun isExcludedMetadataNode(node: AccessibilityNodeInfo): Boolean {
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        if (id.isNotEmpty() && YOUTUBE_EXCLUDED_ID_HINTS.any { id.contains(it) }) return true
+        return node.isEditable
+    }
+
+    private fun extractCandidatesFromText(
+        raw: String?,
+        ids: MutableSet<String>,
+        handles: MutableSet<String>,
+        names: MutableSet<String>,
+        fromOwnerNode: Boolean,
+    ) {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text.length > 220) return
+
+        YOUTUBE_CHANNEL_ID_REGEX.findAll(text).forEach { ids.add(it.value) }
+        YOUTUBE_HANDLE_REGEX.findAll(text).forEach {
+            handles.add(StudyConfig.normalizeHandle(it.value))
+        }
+
+        // YouTube's native accessibility labels on the channel bar / subscribe button:
+        // e.g. "Subscribe to Physics Wallah.", "Go to channel Khan Academy", "Unsubscribe from 3Blue1Brown."
+        SUBSCRIBE_LABEL_REGEX.findAll(text).forEach { match ->
+            val candidate = match.groupValues[1]
+                .replace(Regex("\\s*(channel|to get access.*)$", RegexOption.IGNORE_CASE), "")
+                .trim(' ', '.', ',', ':', '-', '•', '·')
+            if (candidate.length >= 2 && !candidate.equals("this", true)) {
+                names.add(candidate)
+            }
+        }
+
+        if (fromOwnerNode) {
+            val cleaned = text
+                .substringBefore(" · ")
+                .substringBefore(" • ")
+                .substringBefore("\n")
+                .trim(' ', '.', ',', ':')
+            val lower = cleaned.lowercase()
+            val isGenericButtonText = lower == "subscribe" ||
+                lower == "subscribed" ||
+                lower == "join" ||
+                lower == "share" ||
+                lower == "save" ||
+                lower == "download" ||
+                lower == "like" ||
+                lower == "dislike" ||
+                lower == "remix" ||
+                lower == "clip" ||
+                lower == "thanks" ||
+                lower == "report" ||
+                lower.endsWith("subscribers") ||
+                lower.endsWith("views")
+            if (cleaned.length in 2..80 && !isGenericButtonText && !cleaned.startsWith("@")) {
+                names.add(cleaned)
+            }
+        }
+    }
+
     /**
-     * Checks YouTube Study Mode for a video/channel screen.
+     * Multi-strategy YouTube channel detector designed for modern Litho/Elements YouTube
+     * (2024–2026) as well as legacy views and third-party YouTube clients.
+     */
+    private fun extractYoutubeIdentity(
+        root: AccessibilityNodeInfo,
+        packageName: String,
+    ): ExtractedYoutubeIdentity {
+        val ids = LinkedHashSet<String>()
+        val handles = LinkedHashSet<String>()
+        val names = LinkedHashSet<String>()
+
+        // Strategy 1: Known owner/channel/subscribe view IDs
+        for (id in YOUTUBE_OWNER_VIEW_IDS) {
+            runCatching {
+                root.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .filter { it.isVisibleToUser && !isExcludedMetadataNode(it) }
+                    .forEach { n ->
+                        val isOwnerText = id != "subscribe_button"
+                        extractCandidatesFromText(n.text?.toString(), ids, handles, names, isOwnerText)
+                        extractCandidatesFromText(n.contentDescription?.toString(), ids, handles, names, false)
+                    }
+            }
+        }
+
+        // Strategy 2: Bounded BFS across visible nodes (captures Litho components with no view IDs,
+        // such as "Subscribe to <Channel>." and "Go to channel <Channel>").
+        if (ids.isEmpty() && handles.isEmpty() && names.isEmpty()) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < MAX_BFS_NODES) {
+                val cur = queue.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser || isExcludedMetadataNode(cur)) continue
+
+                val desc = cur.contentDescription?.toString()
+                val txt = cur.text?.toString()
+                if (!desc.isNullOrBlank()) {
+                    extractCandidatesFromText(desc, ids, handles, names, false)
+                }
+                if (!txt.isNullOrBlank()) {
+                    extractCandidatesFromText(txt, ids, handles, names, false)
+                }
+
+                // Short-circuit as soon as we have a high-confidence owner label
+                if (ids.isNotEmpty() || handles.isNotEmpty() || names.isNotEmpty()) {
+                    break
+                }
+
+                val count = cur.childCount.coerceAtMost(24)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+        }
+
+        return ExtractedYoutubeIdentity(ids, handles, names)
+    }
+
+    private fun isIdentityAllowed(
+        identity: ExtractedYoutubeIdentity,
+        config: StudyConfig,
+    ): Boolean {
+        if (identity.channelIds.any { it in config.allowedYoutubeChannelIds }) return true
+
+        val normalizedHandles = config.allowedYoutubeHandles
+            .map { StudyConfig.normalizeHandle(it) }
+            .toSet()
+        if (identity.handles.any { it in normalizedHandles }) return true
+
+        val allowedCompactKeys = buildSet {
+            config.allowedYoutubeHandles.forEach { add(StudyConfig.compactKey(it)) }
+            config.allowedYoutubeChannelNames.forEach { add(StudyConfig.compactKey(it)) }
+        }.filter { it.length >= 2 }.toSet()
+
+        val allowedNormalizedNames = config.allowedYoutubeChannelNames
+            .map { StudyConfig.normalizeChannelName(it) }
+            .toSet()
+
+        for (rawName in identity.channelNames) {
+            val norm = StudyConfig.normalizeChannelName(rawName)
+            val compact = StudyConfig.compactKey(rawName)
+            if (norm in allowedNormalizedNames) return true
+            if (compact.length >= 2 && compact in allowedCompactKeys) return true
+            // Match channel names with suffixes like "Physics Wallah - Alakh Pandey"
+            if (allowedNormalizedNames.any { allow ->
+                    allow.length >= 4 && (norm == allow || norm.startsWith("$allow ") || norm.startsWith("$allow -"))
+                }
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks YouTube Study Mode for a video watch screen.
      * Independent from Mindful's Shorts blocking.
-     * Missing channel metadata is treated as an explicit pending state with bounded retries.
      */
     @Synchronized
     fun checkYouTubeStudyMode(
@@ -69,32 +307,54 @@ class StudyContentManager(
     ) {
         if (!studyConfig.youtubeStudyEnabled) return
 
+        // Never interfere with Shorts blocking (Shorts has its own reel player & rule)
+        if (hasVisibleViewId(node, packageName, "reel_player_underlay")) {
+            resetYoutubeMetadataRetries()
+            return
+        }
+
         val isWatchScreen =
-            node.findAccessibilityNodeInfosByViewId("$packageName:id/watch_player").isNotEmpty() ||
-                node.findAccessibilityNodeInfosByViewId("$packageName:id/player_view").isNotEmpty()
+            hasVisibleViewId(node, packageName, "watch_player") ||
+                hasVisibleViewId(node, packageName, "player_view")
         if (!isWatchScreen) {
             resetYoutubeMetadataRetries()
             return
         }
 
-        // Match only exact values exposed in canonical-identity fields. An approved
-        // handle pasted into a channel display name must not authorize playback.
-        fun identityValues(id: String, pattern: Regex): Set<String> =
-            node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
-                .filter { it.isVisibleToUser }
-                .flatMap { listOfNotNull(it.text?.toString()?.trim(), it.contentDescription?.toString()?.trim()) }
-                .filter { it.matches(pattern) }.toSet()
-        val channelIds = identityValues(YOUTUBE_CHANNEL_ID, YOUTUBE_CHANNEL_ID_REGEX)
-        val handles = identityValues(YOUTUBE_HANDLE_ID, YOUTUBE_HANDLE_REGEX)
-            .map { StudyConfig.normalizeHandle(it) }.toSet()
+        // Never block or burn retries during video ads
+        if (YOUTUBE_AD_VIEW_IDS.any { hasVisibleViewId(node, packageName, it) }) {
+            resetYoutubeMetadataRetries()
+            return
+        }
 
-        if (channelIds.isEmpty() && handles.isEmpty()) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (now - lastYoutubeRetryMs < 450L && youtubeMetadataRetryCount.get() <= MAX_YOUTUBE_METADATA_RETRIES) {
+        val videoTitle = extractVideoTitle(node, packageName)
+        val identity = extractYoutubeIdentity(node, packageName)
+        val nowMs = System.currentTimeMillis()
+
+        if (identity.isEmpty) {
+            // Keep playing if this video/fullscreen session was already approved recently
+            val cacheFresh = (nowMs - lastApprovedAtMs) < FULLSCREEN_APPROVAL_TTL_MS
+            val sameVideoOrFullscreen = lastApprovedVideoTitle == null ||
+                videoTitle == null ||
+                videoTitle == lastApprovedVideoTitle
+            if (cacheFresh && lastApprovedAtMs > 0L && sameVideoOrFullscreen) {
+                resetYoutubeMetadataRetries()
+                return
+            }
+
+            // If user opted into strict fail-closed blocking, retry briefly before blocking.
+            // Otherwise, allow gracefully when YouTube's Litho player hides metadata (e.g. fullscreen/tablet).
+            if (!studyConfig.youtubeBlockUnreadableMetadata) {
+                resetYoutubeMetadataRetries()
+                return
+            }
+
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            if (nowElapsed - lastYoutubeRetryMs < 450L && youtubeMetadataRetryCount.get() <= MAX_YOUTUBE_METADATA_RETRIES) {
                 onMetadataPending(packageName)
                 return
             }
-            lastYoutubeRetryMs = now
+            lastYoutubeRetryMs = nowElapsed
             val attempt = youtubeMetadataRetryCount.incrementAndGet()
             if (attempt <= MAX_YOUTUBE_METADATA_RETRIES) {
                 Log.d(
@@ -112,17 +372,21 @@ class StudyContentManager(
         }
 
         resetYoutubeMetadataRetries()
-        val idAllowed = channelIds.size == 1 && channelIds.all { it in studyConfig.allowedYoutubeChannelIds }
-        val handleAllowed = handles.size == 1 && handles.all { it in studyConfig.allowedYoutubeHandles }
-
-        if (!idAllowed && !handleAllowed) {
-            val found = (handles.firstOrNull() ?: channelIds.firstOrNull() ?: "unknown channel")
-            Log.d(TAG, "checkYouTubeStudyMode: Blocking unapproved channel: $found")
-            onBlocked(
-                "YOUTUBE_STUDY",
-                "Channel '$found' is not on your YouTube Study allowlist."
-            )
+        if (isIdentityAllowed(identity, studyConfig)) {
+            lastApprovedVideoTitle = videoTitle
+            lastApprovedAtMs = nowMs
+            return
         }
+
+        // Unapproved channel detected — clear approval cache and block!
+        lastApprovedVideoTitle = null
+        lastApprovedAtMs = 0L
+        val found = identity.displayLabel()
+        Log.d(TAG, "checkYouTubeStudyMode: Blocking unapproved channel: $found")
+        onBlocked(
+            "YOUTUBE_STUDY",
+            "Channel '$found' is not on your YouTube Study allowlist."
+        )
     }
 
     fun resetYoutubeMetadataRetries() {

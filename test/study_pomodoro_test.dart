@@ -113,4 +113,18 @@ void main() {
     expect(restored.offlineBlockRecents, isFalse);
     expect(restored.focusBlackoutLauncherEnabled, isTrue);
   });
+
+  test('youtube channel names and strict metadata flag round-trip', () {
+    const defaults = StudyConfig();
+    expect(defaults.allowedYoutubeChannelNames, isEmpty);
+    expect(defaults.youtubeBlockUnreadableMetadata, isFalse);
+
+    final updated = defaults.copyWith(
+      allowedYoutubeChannelNames: ['physics wallah', 'khan academy'],
+      youtubeBlockUnreadableMetadata: true,
+    );
+    final restored = StudyConfig.fromJsonString(jsonEncode(updated.toJson()));
+    expect(restored.allowedYoutubeChannelNames, ['physics wallah', 'khan academy']);
+    expect(restored.youtubeBlockUnreadableMetadata, isTrue);
+  });
 }

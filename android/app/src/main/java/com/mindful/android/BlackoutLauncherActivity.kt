@@ -80,6 +80,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     private lateinit var emptyDockBtn: TextView
     private lateinit var emergencyBtn: View
     private lateinit var emergencyLabel: TextView
+    private lateinit var pinBtn: View
 
     private val handler = Handler(Looper.getMainLooper())
     private var mode: String = MODE_OFFLINE
@@ -114,6 +115,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
         emptyDockBtn = findViewById(R.id.blackout_empty_dock_btn)
         emergencyBtn = findViewById(R.id.blackout_emergency_btn)
         emergencyLabel = findViewById(R.id.blackout_emergency_label)
+        pinBtn = findViewById(R.id.blackout_pin_btn)
 
         // Block Back button completely while locked
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -122,18 +124,27 @@ class BlackoutLauncherActivity : AppCompatActivity() {
             }
         })
 
+        val root = findViewById<View>(R.id.blackout_root)
         // Re-hide system bars whenever user tries to swipe them into view
-        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.blackout_root)) { _, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val barsVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars()) ||
                 insets.isVisible(WindowInsetsCompat.Type.navigationBars())
             if (barsVisible) {
-                handler.postDelayed({ applyImmersiveFullscreen() }, 150L)
+                handler.postDelayed({ applyImmersiveFullscreen() }, 80L)
             }
             WindowInsetsCompat.CONSUMED
         }
+        // Consume all touches along the bottom navigation/gesture bar area locally too
+        findViewById<View>(R.id.blackout_bottom_guard).setOnTouchListener { _, _ -> true }
+        // Request OS gesture exclusion rects along bottom and side edges (API 29+)
+        root.post { applyGestureExclusion(root) }
 
         emptyDockBtn.setOnClickListener { openMindfulApp() }
         emergencyBtn.setOnClickListener { onEmergencyClicked() }
+        pinBtn.setOnClickListener {
+            tryEnterLockTask(allowScreenPinning = true)
+            updatePinButtonVisibility()
+        }
 
         handleIntent(intent)
         applyImmersiveFullscreen()
@@ -158,6 +169,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
         modeLabel.text = if (mode == MODE_OFFLINE) "OFFLINE MODE" else "FOCUS MODE"
         populateDock()
         updateTimerAndCheckExpiry()
+        updatePinButtonVisibility()
         if (requestPin && !pinRequestedOnce) {
             pinRequestedOnce = true
             tryEnterLockTask(allowScreenPinning = true)
@@ -167,8 +179,10 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         applyImmersiveFullscreen()
+        setBottomTouchShield(shouldShowBottomShield())
         populateDock()
         updateTimerAndCheckExpiry()
+        updatePinButtonVisibility()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         if (mode == MODE_OFFLINE && StudyConfig.fromJson(
@@ -182,13 +196,68 @@ class BlackoutLauncherActivity : AppCompatActivity() {
 
     override fun onPause() {
         handler.removeCallbacks(ticker)
+        setBottomTouchShield(false)
         super.onPause()
+    }
+
+    override fun onDestroy() {
+        setBottomTouchShield(false)
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveFullscreen()
+            setBottomTouchShield(shouldShowBottomShield())
+            findViewById<View>(R.id.blackout_root)?.let { applyGestureExclusion(it) }
+        }
+    }
+
+    private fun shouldShowBottomShield(): Boolean {
+        val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
+        return if (mode == MODE_OFFLINE) {
+            cfg.offlineBlockRecents &&
+                SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+                SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+        } else {
+            cfg.focusBlackoutLauncherEnabled && SharedPrefsHelper.isFocusSessionActive(this)
+        }
+    }
+
+    private fun setBottomTouchShield(show: Boolean) {
+        runCatching {
+            val svc = com.mindful.android.services.accessibility.MindfulAccessibilityService::class.java
+            if (com.mindful.android.utils.Utils.isServiceRunning(this, svc)) {
+                startService(
+                    Intent(applicationContext, svc)
+                        .setAction(com.mindful.android.services.accessibility.MindfulAccessibilityService.ACTION_SET_BOTTOM_SHIELD)
+                        .putExtra(com.mindful.android.services.accessibility.MindfulAccessibilityService.EXTRA_SHOW_BOTTOM_SHIELD, show)
+                )
+            }
+        }
+    }
+
+    private fun updatePinButtonVisibility() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val showPin = !dpm.isDeviceOwnerApp(packageName) &&
+            am.lockTaskModeState == ActivityManager.LOCK_TASK_MODE_NONE
+        pinBtn.visibility = if (showPin) View.VISIBLE else View.GONE
+    }
+
+    private fun applyGestureExclusion(root: View) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val w = root.width
+            val h = root.height
+            if (w <= 0 || h <= 0) return
+            val edgePx = (48 * resources.displayMetrics.density).toInt()
+            val bottomPx = (72 * resources.displayMetrics.density).toInt()
+            root.systemGestureExclusionRects = listOf(
+                android.graphics.Rect(0, h - bottomPx, w, h),
+                android.graphics.Rect(0, h - edgePx * 4, edgePx, h),
+                android.graphics.Rect(w - edgePx, h - edgePx * 4, w, h),
+            )
         }
     }
 
@@ -214,7 +283,8 @@ class BlackoutLauncherActivity : AppCompatActivity() {
             SharedPrefsHelper.getOfflineLearningAllowlist(this)
                 .ifEmpty { cfg.offlineLearningAllowlist }
         } else {
-            cfg.offlineLearningAllowlist
+            val blocked = SharedPrefsHelper.getFocusSessionDistractingApps(this)
+            cfg.offlineLearningAllowlist.filterNot { it in blocked }.toSet()
         }
     }
 
@@ -260,6 +330,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
 
     private fun launchAllowedApp(pkg: String, launchIntent: Intent) {
         try {
+            com.mindful.android.services.accessibility.MindfulAccessibilityService.grantNavigationGraceStatic(2_000L)
             // Keep Device Owner allowlist synced so launching dock apps stays inside Lock Task Mode
             syncDeviceOwnerLockTaskPackages()
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -298,7 +369,11 @@ class BlackoutLauncherActivity : AppCompatActivity() {
             emergencyLabel.text = "Emergency (5 min)"
             val startWall = SharedPrefsHelper.getFocusSessionStartWallMs(this)
             val durationSecs = SharedPrefsHelper.getFocusSessionDurationSecs(this)
-            val elapsedSecs = ((System.currentTimeMillis() - startWall) / 1000L).coerceAtLeast(0L)
+            val elapsedSecs = if (startWall > 0L) {
+                ((System.currentTimeMillis() - startWall) / 1000L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
             val displaySecs = if (durationSecs > 0) {
                 (durationSecs - elapsedSecs).coerceAtLeast(0L)
             } else {
@@ -388,6 +463,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     }
 
     private fun openMindfulApp() {
+        com.mindful.android.services.accessibility.MindfulAccessibilityService.grantNavigationGraceStatic(2_000L)
         val uri = if (mode == MODE_OFFLINE) {
             "com.mindful.android://open/study?tab=1"
         } else {

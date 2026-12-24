@@ -800,7 +800,7 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.top,
           titleText: "Enable YouTube Study Mode",
           subtitleText:
-              "Allow only approved channel IDs (UC...) or @handles. Also switchable from the YouTube limit overlay.",
+              "Allow only approved channel names, @handles, or UC... IDs. Also switchable from the YouTube limit overlay.",
           switchValue: cfg.youtubeStudyEnabled,
           onPressed: () async {
             if (cfg.youtubeStudyEnabled &&
@@ -812,6 +812,32 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
             );
           },
         ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Block if channel metadata unavailable",
+          subtitleText:
+              "OFF avoids 'metadata unavailable' errors in fullscreen or modern YouTube layouts while still blocking unapproved channels.",
+          switchValue: cfg.youtubeBlockUnreadableMetadata,
+          onPressed: () async {
+            if (!cfg.youtubeBlockUnreadableMetadata &&
+                cfg.youtubeStudyEnabled) {
+              await notifier.update(
+                cfg.copyWith(youtubeBlockUnreadableMetadata: true),
+              );
+              return;
+            }
+            if (cfg.youtubeBlockUnreadableMetadata &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            await notifier.update(
+              cfg.copyWith(
+                youtubeBlockUnreadableMetadata:
+                    !cfg.youtubeBlockUnreadableMetadata,
+              ),
+            );
+          },
+        ).sliver,
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
@@ -820,7 +846,7 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                 child: TextField(
                   controller: _ytController,
                   decoration: const InputDecoration(
-                    hintText: "@handle or UC... channel ID",
+                    hintText: "Channel name, @handle, or UC... ID",
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -837,31 +863,52 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                   if (!context.mounted) return;
                   final raw = _ytController.text.trim();
                   if (raw.isEmpty) return;
-                  final isChannelId = RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(raw);
-                  final handle = raw.startsWith('@') ? raw.toLowerCase() : '@${raw.toLowerCase()}';
-                  if (!isChannelId && (raw.startsWith('UC') || !RegExp(r'^@[a-z0-9._-]{3,30}$').hasMatch(handle))) {
-                    context.showSnackAlert("Enter a valid UC channel ID or @handle.");
-                    return;
-                  }
+                  final isChannelId =
+                      RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(raw);
+                  final isHandle = raw.startsWith('@') &&
+                      RegExp(r'^@[A-Za-z0-9._-]{3,30}$').hasMatch(raw);
                   final latest = ref.read(studyConfigProvider);
                   final bool saved;
                   if (isChannelId) {
                     saved = await notifier.update(latest.copyWith(
                       allowedYoutubeChannelIds: [
-                        ...latest.allowedYoutubeChannelIds.where((id) => id != raw),
+                        ...latest.allowedYoutubeChannelIds
+                            .where((id) => id != raw),
                         raw,
                       ],
                     ));
-                  } else {
+                  } else if (isHandle) {
+                    final handle = raw.toLowerCase();
                     saved = await notifier.update(latest.copyWith(
-                      allowedYoutubeHandles: [...latest.allowedYoutubeHandles.where((h) => h != handle), handle],
+                      allowedYoutubeHandles: [
+                        ...latest.allowedYoutubeHandles
+                            .where((h) => h != handle),
+                        handle,
+                      ],
                     ));
+                  } else if (raw.length >= 2) {
+                    final normalizedName =
+                        raw.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+                    saved = await notifier.update(latest.copyWith(
+                      allowedYoutubeChannelNames: [
+                        ...latest.allowedYoutubeChannelNames
+                            .where((n) => n != normalizedName),
+                        normalizedName,
+                      ],
+                    ));
+                  } else {
+                    context.showSnackAlert(
+                      "Enter a channel name (min 2 chars), @handle, or UC... ID.",
+                    );
+                    return;
                   }
                   if (!context.mounted) return;
                   if (saved) {
                     _ytController.clear();
                   } else {
-                    context.showSnackAlert("The allowlist change could not be saved.");
+                    context.showSnackAlert(
+                      "The allowlist change could not be saved.",
+                    );
                   }
                 },
                 child: const Text("Add"),
@@ -870,7 +917,8 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           ),
         ).sliver,
         if (cfg.allowedYoutubeChannelIds.isNotEmpty ||
-            cfg.allowedYoutubeHandles.isNotEmpty)
+            cfg.allowedYoutubeHandles.isNotEmpty ||
+            cfg.allowedYoutubeChannelNames.isNotEmpty)
           Wrap(
             spacing: 8,
             children: [
@@ -890,6 +938,16 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                   onDeleted: () => notifier.update(cfg.copyWith(
                     allowedYoutubeHandles:
                         cfg.allowedYoutubeHandles.where((e) => e != h).toList(),
+                  )),
+                ),
+              ),
+              ...cfg.allowedYoutubeChannelNames.map(
+                (name) => Chip(
+                  label: Text(name),
+                  onDeleted: () => notifier.update(cfg.copyWith(
+                    allowedYoutubeChannelNames: cfg.allowedYoutubeChannelNames
+                        .where((e) => e != name)
+                        .toList(),
                   )),
                 ),
               ),

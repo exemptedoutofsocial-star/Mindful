@@ -61,10 +61,19 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             "com.mindful.android.action.midnightAccessibilityReset"
         const val ACTION_TAMPER_PROTECTION_CHANGED =
             "com.mindful.android.action.tamperProtectionChanged"
+        const val ACTION_SET_BOTTOM_SHIELD = "com.mindful.android.action.setBottomShield"
+        const val EXTRA_SHOW_BOTTOM_SHIELD = "com.mindful.android.extra.showBottomShield"
 
         // Updated by FocusSessionService so Chrome Study Allowlist only runs on active work phase
         @Volatile
         var isFocusWorkPhaseActive: Boolean = false
+
+        @Volatile
+        var navigationGraceUntilElapsed: Long = 0L
+
+        fun grantNavigationGraceStatic(durationMs: Long = 2_000L) {
+            navigationGraceUntilElapsed = android.os.SystemClock.elapsedRealtime() + durationMs
+        }
 
         // Set of desired events which will be processed
         private val desiredEvents = setOf(
@@ -88,6 +97,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     )
     private var lastBlockElapsed = -500L
     private var lastRecentsBlockElapsed = -1000L
+    private var bottomShieldView: android.view.View? = null
     private val metadataHandler = Handler(Looper.getMainLooper())
     private var retryPackage: String? = null
     private data class EventTarget(val packageName: String, val windowId: Int)
@@ -174,6 +184,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 Log.d(TAG, "onStartCommand: Pressing home button")
                 goBackWithToast(GLOBAL_ACTION_HOME)
             }
+
+            ACTION_SET_BOTTOM_SHIELD -> {
+                val show = intent.getBooleanExtra(EXTRA_SHOW_BOTTOM_SHIELD, false)
+                setBottomTouchShieldVisible(show)
+            }
         }
         return super.onStartCommand(intent, flags, startId)
     }
@@ -207,27 +222,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             }
             if (!desiredEvents.contains(event.eventType)) return
             val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
-            if (shouldBlockRecentsNow(eventPackageName, eventClassName)) {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastRecentsBlockElapsed > 650L) {
-                    lastRecentsBlockElapsed = now
-                    val isOffline = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
-                        SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
-                    val mode = if (isOffline) {
-                        com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
-                    } else {
-                        com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
-                    }
-                    metadataHandler.post {
-                        if (!destroyed) {
-                            performGlobalAction(GLOBAL_ACTION_BACK)
-                            com.mindful.android.utils.AppUtils.launchActivitySafely(
-                                this,
-                                com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
-                            )
-                        }
-                    }
-                }
+            if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
                 return
             }
             // Only Reddit needs the original node. Other study checks use a fresh root.
@@ -258,28 +253,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     // Broadcast event
                     trackingManager.onNewEvent(eventPackageName)
 
-                    // Intercept Recent Apps / Overview swipe-up during Offline Mode or Focus Blackout Mode
-                    if (shouldBlockRecentsNow(eventPackageName, eventClassName)) {
-                        val now = android.os.SystemClock.elapsedRealtime()
-                        if (now - lastRecentsBlockElapsed > 650L) {
-                            lastRecentsBlockElapsed = now
-                            val isOffline = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
-                                SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
-                            val mode = if (isOffline) {
-                                com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
-                            } else {
-                                com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
-                            }
-                            metadataHandler.post {
-                                if (!destroyed) {
-                                    performGlobalAction(GLOBAL_ACTION_BACK)
-                                    com.mindful.android.utils.AppUtils.launchActivitySafely(
-                                        this,
-                                        com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
-                                    )
-                                }
-                            }
-                        }
+                    // Intercept Recent Apps / Overview / Home swipe-up during Offline Mode or Focus Blackout Mode
+                    if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
                         return@submit
                     }
 
@@ -360,27 +335,123 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         }
     }
 
+    private fun setBottomTouchShieldVisible(show: Boolean) {
+        ThreadUtils.runOnMainThread {
+            if (destroyed) {
+                removeBottomTouchShield()
+                return@runOnMainThread
+            }
+            if (!show) {
+                removeBottomTouchShield()
+                return@runOnMainThread
+            }
+            if (bottomShieldView != null) return@runOnMainThread
+            runCatching {
+                val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+                val density = resources.displayMetrics.density
+                val navBarResId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+                val navBarPx = if (navBarResId > 0) resources.getDimensionPixelSize(navBarResId) else 0
+                val shieldHeight = maxOf(navBarPx + (20 * density).toInt(), (56 * density).toInt())
+
+                val shield = android.view.View(this).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    isClickable = true
+                    isFocusable = false
+                    setOnTouchListener { _, _ -> true }
+                }
+                val params = android.view.WindowManager.LayoutParams(
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    shieldHeight,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    android.graphics.PixelFormat.OPAQUE
+                ).apply {
+                    gravity = android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
+                }
+                wm.addView(shield, params)
+                bottomShieldView = shield
+            }.onFailure { e ->
+                Log.w(TAG, "Unable to attach bottom touch shield overlay", e)
+            }
+        }
+    }
+
+    private fun removeBottomTouchShield() {
+        val shield = bottomShieldView ?: return
+        bottomShieldView = null
+        runCatching {
+            val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            wm.removeViewImmediate(shield)
+        }
+    }
+
+    private fun handleRecentsOrHomeBlockIfNeeded(packageName: String, className: String?): Boolean {
+        if (!shouldBlockRecentsNow(packageName, className)) return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastRecentsBlockElapsed <= 150L) return true
+        lastRecentsBlockElapsed = now
+
+        val isOffline = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+        val mode = if (isOffline) {
+            com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+        } else {
+            com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
+        }
+        val isSystemUi = packageName == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE
+        metadataHandler.post {
+            if (!destroyed) {
+                if (isSystemUi && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                }
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                com.mindful.android.utils.AppUtils.launchActivitySafely(
+                    this,
+                    com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
+                )
+            }
+        }
+        return true
+    }
+
     private fun shouldBlockRecentsNow(packageName: String, className: String?): Boolean {
+        if (android.os.SystemClock.elapsedRealtime() < navigationGraceUntilElapsed) return false
         val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
             SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L &&
             studyConfig.offlineBlockRecents
-        val focusBlackout = isFocusWorkPhaseActive &&
-            studyConfig.focusBlackoutLauncherEnabled &&
-            SharedPrefsHelper.isFocusSessionActive(this)
+        val onPomodoroBreak = if (SharedPrefsHelper.isFocusSessionActive(this)) {
+            com.mindful.android.models.PomodoroState
+                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+                ?.reconcile(System.currentTimeMillis())
+                ?.phase == "breakTime"
+        } else false
+        val focusBlackout = studyConfig.focusBlackoutLauncherEnabled &&
+            SharedPrefsHelper.isFocusSessionActive(this) &&
+            !onPomodoroBreak
         if (!offlineEnforcing && !focusBlackout) return false
 
+        // On Xiaomi HyperOS/MIUI, Pixel, OneUI, ColorOS, and Lenovo tablets, Recents often
+        // runs directly inside the Home launcher package without a distinct Recents class name.
+        val homeLaunchers = com.mindful.android.helpers.device.ImpSystemAppsHelper
+            .getHomeLauncherPackages(packageManager, this.packageName)
+        if (packageName in homeLaunchers) {
+            return true
+        }
+
         val cls = className?.lowercase().orEmpty()
-        val isRecentsClass = cls.contains("recents") ||
+        val isRecentsOrTaskClass = cls.contains("recents") ||
             cls.contains("overview") ||
             cls.contains("quickstep") ||
             cls.contains("taskswitcher") ||
-            cls.contains("taskview")
-        if (packageName == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE && isRecentsClass) {
-            return true
-        }
-        val homeLaunchers = com.mindful.android.helpers.device.ImpSystemAppsHelper
-            .getHomeLauncherPackages(packageManager, this.packageName)
-        return packageName in homeLaunchers && isRecentsClass
+            cls.contains("taskview") ||
+            cls.contains("recentpanel") ||
+            cls.contains("splitscreen") ||
+            cls.contains("multiwindow") ||
+            cls.contains("freeform") ||
+            cls.contains("dockedstack")
+        return packageName == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE && isRecentsOrTaskClass
     }
 
     private fun shouldBlockStudyContent(): Boolean {
@@ -541,6 +612,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     override fun onDestroy() {
         try {
             destroyed = true
+            removeBottomTouchShield()
             metadataHandler.removeCallbacksAndMessages(null)
             executorService.shutdownNow()
             trackingManager.startManualTracking()

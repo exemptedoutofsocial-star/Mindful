@@ -12,32 +12,35 @@ final studyConfigProvider =
 );
 
 class StudyConfigNotifier extends StateNotifier<StudyConfig> {
-  bool _loaded = false;
-  bool _updating = false;
+  late final Future<void> _ready;
+  Future<void> _pending = Future.value();
+
   StudyConfigNotifier() : super(const StudyConfig()) {
-    load();
+    _ready = load();
   }
 
   Future<void> load() async {
     final raw = await MethodChannelService.instance.getStudyConfigJson();
     if (mounted) {
       state = StudyConfig.fromJsonString(raw);
-      _loaded = true;
     }
   }
 
-  Future<bool> update(StudyConfig next) async {
-    // A tap before initial hydration must never replace persisted restrictions with defaults.
-    if (!_loaded || _updating) return false;
-    _updating = true;
-    try {
+  Future<bool> update(StudyConfig next) {
+    final operation = _pending.then((_) async {
+      // Wait for initial hydration so defaults never overwrite persisted rules.
+      await _ready;
+      if (!mounted) return false;
       final saved = await MethodChannelService.instance
           .updateStudyConfigJson(jsonEncode(next.toJson()));
       await load();
       return saved;
-    } finally {
-      _updating = false;
-    }
+    });
+    _pending = operation.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
+    );
+    return operation;
   }
 }
 

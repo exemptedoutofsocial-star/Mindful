@@ -4,6 +4,8 @@ class StudyConfig {
   final bool youtubeStudyEnabled;
   final List<String> allowedYoutubeChannelIds;
   final List<String> allowedYoutubeHandles;
+  final List<String> allowedYoutubeChannelNames;
+  final bool youtubeBlockUnreadableMetadata;
 
   final bool chromeStudyAllowlistEnabled;
   final List<String> chromeAllowedSites;
@@ -35,6 +37,8 @@ class StudyConfig {
     this.youtubeStudyEnabled = false,
     this.allowedYoutubeChannelIds = const [],
     this.allowedYoutubeHandles = const [],
+    this.allowedYoutubeChannelNames = const [],
+    this.youtubeBlockUnreadableMetadata = false,
     this.chromeStudyAllowlistEnabled = false,
     this.chromeAllowedSites = const [],
     this.chromeBlockUnreadableUrl = true,
@@ -63,6 +67,8 @@ class StudyConfig {
     bool? youtubeStudyEnabled,
     List<String>? allowedYoutubeChannelIds,
     List<String>? allowedYoutubeHandles,
+    List<String>? allowedYoutubeChannelNames,
+    bool? youtubeBlockUnreadableMetadata,
     bool? chromeStudyAllowlistEnabled,
     List<String>? chromeAllowedSites,
     bool? chromeBlockUnreadableUrl,
@@ -92,6 +98,10 @@ class StudyConfig {
             allowedYoutubeChannelIds ?? this.allowedYoutubeChannelIds,
         allowedYoutubeHandles:
             allowedYoutubeHandles ?? this.allowedYoutubeHandles,
+        allowedYoutubeChannelNames:
+            allowedYoutubeChannelNames ?? this.allowedYoutubeChannelNames,
+        youtubeBlockUnreadableMetadata: youtubeBlockUnreadableMetadata ??
+            this.youtubeBlockUnreadableMetadata,
         chromeStudyAllowlistEnabled:
             chromeStudyAllowlistEnabled ?? this.chromeStudyAllowlistEnabled,
         chromeAllowedSites: chromeAllowedSites ?? this.chromeAllowedSites,
@@ -130,6 +140,8 @@ class StudyConfig {
         'youtubeStudyEnabled': youtubeStudyEnabled,
         'allowedYoutubeChannelIds': allowedYoutubeChannelIds,
         'allowedYoutubeHandles': allowedYoutubeHandles,
+        'allowedYoutubeChannelNames': allowedYoutubeChannelNames,
+        'youtubeBlockUnreadableMetadata': youtubeBlockUnreadableMetadata,
         'chromeStudyAllowlistEnabled': chromeStudyAllowlistEnabled,
         'chromeAllowedSites': chromeAllowedSites,
         'chromeBlockUnreadableUrl': chromeBlockUnreadableUrl,
@@ -165,6 +177,11 @@ class StudyConfig {
                 const [],
         allowedYoutubeHandles:
             (map['allowedYoutubeHandles'] as List?)?.cast<String>() ?? const [],
+        allowedYoutubeChannelNames:
+            (map['allowedYoutubeChannelNames'] as List?)?.cast<String>() ??
+                const [],
+        youtubeBlockUnreadableMetadata:
+            map['youtubeBlockUnreadableMetadata'] as bool? ?? false,
         chromeStudyAllowlistEnabled:
             map['chromeStudyAllowlistEnabled'] as bool? ?? false,
         chromeAllowedSites:

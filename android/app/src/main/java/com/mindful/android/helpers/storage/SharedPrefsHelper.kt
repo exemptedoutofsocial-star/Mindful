@@ -58,6 +58,7 @@ object SharedPrefsHelper {
     private const val PREF_KEY_FOCUS_ACTIVE = "focusSessionActive"
     private const val PREF_KEY_FOCUS_START_WALL = "focusSessionStartWallMs"
     private const val PREF_KEY_FOCUS_DURATION_SECS = "focusSessionDurationSecs"
+    private const val PREF_KEY_FOCUS_DISTRACTING_APPS = "focusSessionDistractingApps"
     private const val PREF_KEY_CLOCK_SKEW_DETECTED = "clockSkewDetected"
     private const val PREF_KEY_ANKI_LOCK_DATE = "ankiUnlockedDateKey"
     private const val PREF_KEY_ANKI_LOCK_ACTIVE = "ankiLockActive"
@@ -533,13 +534,24 @@ object SharedPrefsHelper {
         active: Boolean,
         startWallMs: Long = 0L,
         durationSecs: Int = 0,
+        distractingApps: Set<String> = emptySet(),
     ) {
         checkAndInitializeUniquePrefs(context)
+        val arr = JSONArray()
+        if (active) distractingApps.forEach { arr.put(it) }
         mUniquePrefs!!.edit()
             .putBoolean(PREF_KEY_FOCUS_ACTIVE, active)
             .putLong(PREF_KEY_FOCUS_START_WALL, if (active) startWallMs else 0L)
             .putInt(PREF_KEY_FOCUS_DURATION_SECS, if (active) durationSecs else 0)
+            .putString(PREF_KEY_FOCUS_DISTRACTING_APPS, arr.toString())
             .apply()
+    }
+
+    fun getFocusSessionDistractingApps(context: Context): Set<String> {
+        checkAndInitializeUniquePrefs(context)
+        return JsonUtils.parseStringSet(
+            mUniquePrefs!!.getString(PREF_KEY_FOCUS_DISTRACTING_APPS, "[]")
+        )
     }
 
     fun isFocusSessionActive(context: Context): Boolean {

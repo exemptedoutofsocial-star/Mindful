@@ -209,8 +209,9 @@ class ShortsPlatformManager(
             node: AccessibilityNodeInfo,
             blockedFeatures: Set<PlatformFeatures>,
         ): Boolean {
+            val pkg = node.packageName?.toString() ?: YOUTUBE_PACKAGE
             return PlatformFeatures.YOUTUBE_SHORTS in blockedFeatures &&
-                    doesNodeByIdExists(node, "${node.packageName}:id/reel_player_underlay")
+                    doesNodeByIdExists(node, "$pkg:id/reel_player_underlay")
         }
 
         /**

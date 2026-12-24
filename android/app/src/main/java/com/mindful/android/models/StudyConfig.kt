@@ -11,6 +11,8 @@ data class StudyConfig(
     val youtubeStudyEnabled: Boolean = false,
     val allowedYoutubeChannelIds: Set<String> = emptySet(),
     val allowedYoutubeHandles: Set<String> = emptySet(),
+    val allowedYoutubeChannelNames: Set<String> = emptySet(),
+    val youtubeBlockUnreadableMetadata: Boolean = false,
 
     // Chrome Study Allowlist (focus-session policy)
     val chromeStudyAllowlistEnabled: Boolean = false,
@@ -46,6 +48,11 @@ data class StudyConfig(
     val morningAnkiDurationMins: Int = 15,
     val morningAnkiAllowlist: Set<String> = emptySet(),
 ) {
+    val hasYoutubeAllowlist: Boolean
+        get() = allowedYoutubeChannelIds.isNotEmpty() ||
+            allowedYoutubeHandles.isNotEmpty() ||
+            allowedYoutubeChannelNames.isNotEmpty()
+
     /** Evaluate policy changes natively; the Flutter controls are not a trust boundary. */
     fun weakens(previous: StudyConfig): Boolean {
         fun inChatWindow(config: StudyConfig, minute: Int): Boolean {
@@ -59,7 +66,9 @@ data class StudyConfig(
         }
         return (previous.youtubeStudyEnabled && (!youtubeStudyEnabled ||
                 !previous.allowedYoutubeChannelIds.containsAll(allowedYoutubeChannelIds) ||
-                !previous.allowedYoutubeHandles.containsAll(allowedYoutubeHandles))) ||
+                !previous.allowedYoutubeHandles.containsAll(allowedYoutubeHandles) ||
+                !previous.allowedYoutubeChannelNames.containsAll(allowedYoutubeChannelNames) ||
+                (previous.youtubeBlockUnreadableMetadata && !youtubeBlockUnreadableMetadata))) ||
             (previous.chromeStudyAllowlistEnabled && (!chromeStudyAllowlistEnabled ||
                 !previous.chromeAllowedSites.containsAll(chromeAllowedSites) ||
                 (previous.chromeBlockUnreadableUrl && !chromeBlockUnreadableUrl))) ||
@@ -88,19 +97,34 @@ data class StudyConfig(
             val trimmed = raw.trim().lowercase(Locale.ROOT)
                 .removePrefix("https://youtube.com/")
                 .removePrefix("https://www.youtube.com/")
+                .removePrefix("https://m.youtube.com/")
                 .removePrefix("http://youtube.com/")
                 .removePrefix("http://www.youtube.com/")
+                .removePrefix("http://m.youtube.com/")
                 .substringBefore('/')
                 .substringBefore('?')
             return if (trimmed.startsWith("@")) trimmed else if (trimmed.isNotEmpty()) "@$trimmed" else ""
         }
 
+        fun normalizeChannelName(raw: String): String =
+            raw.trim()
+                .lowercase(Locale.ROOT)
+                .replace(Regex("\\s+"), " ")
+
+        fun compactKey(raw: String): String =
+            raw.trim()
+                .removePrefix("@")
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9]"), "")
+
         fun normalizeChannelId(raw: String): String {
             val trimmed = raw.trim()
                 .removePrefix("https://youtube.com/channel/")
                 .removePrefix("https://www.youtube.com/channel/")
+                .removePrefix("https://m.youtube.com/channel/")
                 .removePrefix("http://youtube.com/channel/")
                 .removePrefix("http://www.youtube.com/channel/")
+                .removePrefix("http://m.youtube.com/channel/")
                 .substringBefore('/')
                 .substringBefore('?')
             return trimmed
@@ -135,6 +159,9 @@ data class StudyConfig(
                 val rawHandles = JsonUtils.parseStringSet(
                     obj.optJSONArray("allowedYoutubeHandles")?.toString()
                 )
+                val rawNames = JsonUtils.parseStringSet(
+                    obj.optJSONArray("allowedYoutubeChannelNames")?.toString()
+                )
                 val rawChromeSites = JsonUtils.parseStringSet(
                     obj.optJSONArray("chromeAllowedSites")?.toString()
                 )
@@ -152,6 +179,11 @@ data class StudyConfig(
                         .map { normalizeHandle(it) }
                         .filter { it.matches(Regex("@[a-z0-9._-]{3,30}")) }
                         .toSet(),
+                    allowedYoutubeChannelNames = rawNames
+                        .map { normalizeChannelName(it) }
+                        .filter { it.length >= 2 }
+                        .toSet(),
+                    youtubeBlockUnreadableMetadata = obj.optBoolean("youtubeBlockUnreadableMetadata", false),
                     chromeStudyAllowlistEnabled = obj.optBoolean("chromeStudyAllowlistEnabled", false),
                     chromeAllowedSites = rawChromeSites
                         .mapNotNull { parseStudyHost(it) }

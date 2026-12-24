@@ -40,6 +40,23 @@
             tools:ignore="HardcodedText" />
     </LinearLayout>
 
+    <!-- Subtle Screen Pinning Button (top-right, visible only when not Device Owner) -->
+    <ImageView
+        android:id="@+id/blackout_pin_btn"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="46dp"
+        android:layout_marginEnd="20dp"
+        android:background="@drawable/bg_blackout_pill"
+        android:clickable="true"
+        android:contentDescription="Pin screen"
+        android:focusable="true"
+        android:padding="10dp"
+        android:src="@drawable/ic_blackout_lock"
+        android:visibility="gone"
+        tools:ignore="HardcodedText" />
+
     <!-- Center Countdown Clock -->
     <TextView
         android:id="@+id/blackout_timer_text"
@@ -55,12 +72,12 @@
         android:textSize="64sp"
         tools:ignore="HardcodedText,UnusedAttribute" />
 
-    <!-- Bottom Dock + Emergency Pill -->
+    <!-- Bottom Dock + Emergency Pill (safely raised above bottom touch-shield zone) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|center_horizontal"
-        android:layout_marginBottom="44dp"
+        android:layout_marginBottom="80dp"
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:paddingHorizontal="20dp">
@@ -132,4 +149,15 @@
                 tools:ignore="HardcodedText" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Local Bottom Edge Touch-Absorbing Guard -->
+    <View
+        android:id="@+id/blackout_bottom_guard"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_gravity="bottom"
+        android:background="#000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:importantForAccessibility="no" />
 </FrameLayout>
