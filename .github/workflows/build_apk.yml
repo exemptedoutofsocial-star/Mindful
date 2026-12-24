@@ -15,12 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: mindful-debug-apk-${{ github.repository }}
+  group: mindful-release-apk-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   build-apk:
-    name: Build Debug APK
+    name: Build Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -58,14 +58,14 @@ jobs:
       - name: Run Flutter tests
         run: flutter test
 
-      - name: Restore persistent debug keystore
+      - name: Restore persistent signing keystore
         id: debug-keystore-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
           key: mindful-debug-keystore-v1
 
-      - name: Prepare and verify debug signing key
+      - name: Prepare and verify signing key
         id: debug-signing
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.MINDFUL_DEBUG_KEYSTORE_BASE64 }}
@@ -92,7 +92,7 @@ jobs:
             mv "$recovered" "$key"
           elif [[ "$CACHE_HIT" != true ]]; then
             if [[ "$INITIALIZE_KEY" != true || "$GITHUB_REF" != refs/heads/main ]]; then
-              echo '::error::Debug signing key missing. Restore MINDFUL_DEBUG_KEYSTORE_BASE64 or intentionally initialize a new key through Run workflow on main. A new key may not update an installed APK.'
+              echo '::error::Signing key missing. Restore MINDFUL_DEBUG_KEYSTORE_BASE64 or intentionally initialize a new key through Run workflow on main. A new key may not update an installed APK.'
               exit 1
             fi
             # Ignore a runner-provided key; only the exact cache or supplied key is trusted.
@@ -104,7 +104,7 @@ jobs:
           digest=$(fingerprint "$key")
           expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
           if [[ -n "$expected" && "$digest" != "$expected" ]]; then
-            echo '::error::Debug certificate does not match MINDFUL_DEBUG_CERT_SHA256.'
+            echo '::error::Signing certificate does not match MINDFUL_DEBUG_CERT_SHA256.'
             exit 1
           fi
           echo "Signing certificate SHA-256: $digest"
@@ -112,15 +112,15 @@ jobs:
           echo "keystore_path=$key" >> "$GITHUB_OUTPUT"
           echo "generated=$generated" >> "$GITHUB_OUTPUT"
 
-      - name: Save newly initialized debug keystore
+      - name: Save newly initialized signing keystore
         if: steps.debug-signing.outputs.generated == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.android/debug.keystore
           key: mindful-debug-keystore-v1
 
-      - name: Build Debug APK (updateable in-place)
-        # Explicitly select the verified key instead of AGP's runner-dependent default.
+      - name: Build Release APK
+        # Explicitly sign release APK with the verified persistent key so future releases update in-place.
         env:
           KEYSTORE_FILE: ${{ steps.debug-signing.outputs.keystore_path }}
           STORE_PASSWORD: android
@@ -128,23 +128,23 @@ jobs:
           KEY_PASSWORD: android
         run: |
           BUILD_NUM=$((120 + GITHUB_RUN_NUMBER))
-          flutter build apk --debug --no-pub --build-number="$BUILD_NUM"
+          flutter build apk --release --no-pub --build-number="$BUILD_NUM"
 
-      - name: Verify Kotlin debug compilation
+      - name: Verify Kotlin release compilation
         working-directory: android
         env:
           KEYSTORE_FILE: ${{ steps.debug-signing.outputs.keystore_path }}
           STORE_PASSWORD: android
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
-        run: ./gradlew :app:compileDebugKotlin --no-daemon
+        run: ./gradlew :app:compileReleaseKotlin --no-daemon
 
       - name: Verify APK signature and version
         env:
           EXPECTED_CERT_SHA256: ${{ steps.debug-signing.outputs.certificate }}
         run: |
           set -euo pipefail
-          apk=build/app/outputs/flutter-apk/app-debug.apk
+          apk=build/app/outputs/flutter-apk/app-release.apk
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK not found}}"
           signer=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)
           test -n "$signer"
@@ -153,25 +153,25 @@ jobs:
           # Build-tools versions label signers differently; require one unique certificate.
           digest=$(printf '%s\n' "$certs" | awk '/^(Signer #[0-9]+|V[0-9]+ Signer):? certificate SHA-256 digest:/ {print tolower($NF)}' | sort -u)
           if [[ ! "$digest" =~ ^[0-9a-f]{64}$ || "$digest" != "$EXPECTED_CERT_SHA256" ]]; then
-            echo '::error::APK certificate is missing, ambiguous, or does not match the verified debug signing key.'
+            echo '::error::APK certificate is missing, ambiguous, or does not match the verified signing key.'
             printf 'Expected SHA-256: %s\nActual SHA-256: %s\n' "$EXPECTED_CERT_SHA256" "$digest"
             exit 1
           fi
           badging=$("$(dirname "$signer")/aapt" dump badging "$apk")
           package_line=$(printf '%s\n' "$badging" | sed -n '1p')
-          if [[ "$package_line" != *"name='com.mindful.android.debug'"* || "$package_line" != *"versionCode='$((120 + GITHUB_RUN_NUMBER))'"* ]]; then
-            echo '::error::APK package name or version code does not match the expected debug build.'
+          if [[ "$package_line" != *"name='com.mindful.android'"* || "$package_line" != *"versionCode='$((120 + GITHUB_RUN_NUMBER))'"* ]]; then
+            echo '::error::APK package name or version code does not match the expected release build.'
             printf '%s\n' "$package_line"
             exit 1
           fi
-          (cd "$(dirname "$apk")" && sha256sum app-debug.apk > app-debug.apk.sha256)
+          (cd "$(dirname "$apk")" && sha256sum app-release.apk > app-release.apk.sha256)
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mindful-debug-apk
+          name: mindful-release-apk
           path: |
-            build/app/outputs/flutter-apk/app-debug.apk
-            build/app/outputs/flutter-apk/app-debug.apk.sha256
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-release.apk.sha256
           if-no-files-found: error
           retention-days: 14

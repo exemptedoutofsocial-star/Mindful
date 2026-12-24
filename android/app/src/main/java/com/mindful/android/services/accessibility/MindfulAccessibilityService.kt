@@ -87,6 +87,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
     private var lastBlockElapsed = -500L
+    private var lastRecentsBlockElapsed = -1000L
     private val metadataHandler = Handler(Looper.getMainLooper())
     private var retryPackage: String? = null
     private data class EventTarget(val packageName: String, val windowId: Int)
@@ -206,6 +207,29 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             }
             if (!desiredEvents.contains(event.eventType)) return
             val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
+            if (shouldBlockRecentsNow(eventPackageName, eventClassName)) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastRecentsBlockElapsed > 650L) {
+                    lastRecentsBlockElapsed = now
+                    val isOffline = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+                        SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+                    val mode = if (isOffline) {
+                        com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+                    } else {
+                        com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
+                    }
+                    metadataHandler.post {
+                        if (!destroyed) {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            com.mindful.android.utils.AppUtils.launchActivitySafely(
+                                this,
+                                com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
+                            )
+                        }
+                    }
+                }
+                return
+            }
             // Only Reddit needs the original node. Other study checks use a fresh root.
             val eventSource = if (eventPackageName == REDDIT_PACKAGE) event.source else null
             enqueueEvent(eventPackageName, eventClassName, eventSource, event.windowId)
@@ -233,6 +257,31 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
                     // Broadcast event
                     trackingManager.onNewEvent(eventPackageName)
+
+                    // Intercept Recent Apps / Overview swipe-up during Offline Mode or Focus Blackout Mode
+                    if (shouldBlockRecentsNow(eventPackageName, eventClassName)) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastRecentsBlockElapsed > 650L) {
+                            lastRecentsBlockElapsed = now
+                            val isOffline = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+                                SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+                            val mode = if (isOffline) {
+                                com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+                            } else {
+                                com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
+                            }
+                            metadataHandler.post {
+                                if (!destroyed) {
+                                    performGlobalAction(GLOBAL_ACTION_BACK)
+                                    com.mindful.android.utils.AppUtils.launchActivitySafely(
+                                        this,
+                                        com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
+                                    )
+                                }
+                            }
+                        }
+                        return@submit
+                    }
 
                     // CRITICAL FIX: Always run tamper & time-changer protection for SETTINGS_PACKAGES
                     // whenever Admin, Invincible Mode, Offline Learning, Anki Lock, or Focus is active!
@@ -309,6 +358,29 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             )
             SharedPrefsHelper.insertCrashLogToPrefs(this, e)
         }
+    }
+
+    private fun shouldBlockRecentsNow(packageName: String, className: String?): Boolean {
+        val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L &&
+            studyConfig.offlineBlockRecents
+        val focusBlackout = isFocusWorkPhaseActive &&
+            studyConfig.focusBlackoutLauncherEnabled &&
+            SharedPrefsHelper.isFocusSessionActive(this)
+        if (!offlineEnforcing && !focusBlackout) return false
+
+        val cls = className?.lowercase().orEmpty()
+        val isRecentsClass = cls.contains("recents") ||
+            cls.contains("overview") ||
+            cls.contains("quickstep") ||
+            cls.contains("taskswitcher") ||
+            cls.contains("taskview")
+        if (packageName == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE && isRecentsClass) {
+            return true
+        }
+        val homeLaunchers = com.mindful.android.helpers.device.ImpSystemAppsHelper
+            .getHomeLauncherPackages(packageManager, this.packageName)
+        return packageName in homeLaunchers && isRecentsClass
     }
 
     private fun shouldBlockStudyContent(): Boolean {

@@ -73,7 +73,9 @@ object OverlayBuilder {
         packageName: String,
         state: RestrictionState,
         dismissOverlay: () -> Unit,
-        onNavigateToMindful: () -> Unit,
+        onNavigateToTarget: (targetPackage: String) -> Unit,
+        onRefreshYoutubeStudy: (() -> Unit)? = null,
+        onOpenOfflineLauncher: (() -> Boolean)? = null,
         addReminderDelay: ((futureMinutes: Int) -> Unit)? = null,
     ): View {
         // Inflate the custom layout for the dialog
@@ -112,31 +114,57 @@ object OverlayBuilder {
             emergencyBtn.text = actionLabel
             emergencyBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
-                    dismissOverlay.invoke()
-                    onNavigateToMindful.invoke()
                     if (state.type == RestrictionType.MORNING_ANKI) {
                         val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
-                        if (AnkiHelper.openAnkiDeck(context, cfg.morningAnkiDeckId)) return@runOnMainThread
+                        onNavigateToTarget.invoke(com.mindful.android.AppConstants.ANKIDROID_PACKAGE)
+                        if (AnkiHelper.openAnkiDeck(context, cfg.morningAnkiDeckId)) {
+                            dismissOverlay.invoke()
+                            return@runOnMainThread
+                        }
+                        android.widget.Toast.makeText(
+                            context,
+                            "Could not open AnkiDroid. Opening Anki setup in Mindful.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    } else if (state.type == RestrictionType.OFFLINE_LEARNING && onOpenOfflineLauncher != null) {
+                        onNavigateToTarget.invoke(context.packageName)
+                        if (onOpenOfflineLauncher.invoke()) {
+                            dismissOverlay.invoke()
+                            return@runOnMainThread
+                        }
                     }
-                    context.applicationContext.startActivity(
+                    onNavigateToTarget.invoke(context.packageName)
+                    val launched = AppUtils.launchActivitySafely(
+                        context,
                         AppUtils.getIntentForMindfulUri(context, actionUri)
                     )
+                    if (launched) {
+                        dismissOverlay.invoke()
+                    } else {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Unable to open Mindful right now. Please allow pop-up windows in settings.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         } else if (state.screenTimeUsed >= state.screenTimeLimit) {
             emergencyBtn.visibility = View.VISIBLE
             emergencyBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
-                    dismissOverlay.invoke()
-                    onNavigateToMindful.invoke()
+                    onNavigateToTarget.invoke(context.packageName)
                     /// Open mindful
-                    context.applicationContext.startActivity(
+                    val launched = AppUtils.launchActivitySafely(
+                        context,
                         AppUtils.getIntentForMindfulUri(
                             context,
                             "com.mindful.android://open/appDashboard?package=$packageName"
                         )
                     )
-
+                    if (launched) {
+                        dismissOverlay.invoke()
+                    }
                 }
             }
         }
@@ -218,6 +246,67 @@ object OverlayBuilder {
             }
         }
 
+        // YouTube Study Mode quick button when YouTube limit/timer/launch limit is reached
+        val studyModeBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_study_mode)
+        val isYoutubeLimitHit = (packageName == com.mindful.android.AppConstants.YOUTUBE_PACKAGE ||
+                packageName.endsWith(com.mindful.android.AppConstants.YOUTUBE_CLIENT_PACKAGE_SUFFIX)) &&
+                (state.type == RestrictionType.APP_TIMER ||
+                        state.type == RestrictionType.GROUP_TIMER ||
+                        state.type == RestrictionType.LAUNCH_COUNT)
+        if (isYoutubeLimitHit) {
+            val rawCfg = SharedPrefsHelper.getSetStudyConfigJson(context, null)
+            val cfg = StudyConfig.fromJson(rawCfg)
+            val hasChannels = cfg.allowedYoutubeChannelIds.isNotEmpty() || cfg.allowedYoutubeHandles.isNotEmpty()
+            val accessibilityRunning = com.mindful.android.utils.Utils.isServiceRunning(
+                context,
+                com.mindful.android.services.accessibility.MindfulAccessibilityService::class.java
+            )
+            studyModeBtn.visibility = View.VISIBLE
+            studyModeBtn.text = if (hasChannels && accessibilityRunning) {
+                if (cfg.youtubeStudyEnabled) "Continue in Study Mode" else "Switch to Study Mode"
+            } else {
+                "Enable YouTube Study Mode"
+            }
+            studyModeBtn.setOnClickListener {
+                ThreadUtils.runOnMainThread {
+                    if (hasChannels && accessibilityRunning) {
+                        if (!cfg.youtubeStudyEnabled) {
+                            SharedPrefsHelper.getSetStudyConfigJson(
+                                context,
+                                StudyConfig.enableYoutubeStudyInJson(rawCfg)
+                            )
+                        }
+                        SharedPrefsHelper.getSetYoutubeStudyBypassDateKey(
+                            context,
+                            DateTimeUtils.todayDateKey()
+                        )
+                        onRefreshYoutubeStudy?.invoke()
+                        dismissOverlay.invoke()
+                        android.widget.Toast.makeText(
+                            context,
+                            "YouTube Study Mode active — approved study channels only.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        onNavigateToTarget.invoke(context.packageName)
+                        val launched = AppUtils.launchActivitySafely(
+                            context,
+                            AppUtils.getIntentForMindfulUri(context, "com.mindful.android://open/study?tab=2")
+                        )
+                        if (launched) {
+                            dismissOverlay.invoke()
+                        }
+                        val msg = if (!hasChannels) {
+                            "Add approved study channels in YouTube Study Mode first."
+                        } else {
+                            "Enable Accessibility permission so YouTube Study Mode can filter channels."
+                        }
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
         // Close app button (for strict Offline/Anki lock, route back to Mindful instead of blocked Home)
         val closeAppBtn = sheetView.findViewById<Button>(R.id.overlay_sheet_btn_close_app)
         val isStrictLock = state.type == RestrictionType.OFFLINE_LEARNING ||
@@ -226,11 +315,15 @@ object OverlayBuilder {
             closeAppBtn.text = "Return to Mindful"
             closeAppBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
+                    onNavigateToTarget.invoke(context.packageName)
                     val uri = state.actionUri ?: "com.mindful.android://open/study?tab=1"
-                    context.applicationContext.startActivity(
+                    val launched = AppUtils.launchActivitySafely(
+                        context,
                         AppUtils.getIntentForMindfulUri(context, uri)
                     )
-                    dismissOverlay.invoke()
+                    if (launched) {
+                        dismissOverlay.invoke()
+                    }
                 }
             }
         } else {
@@ -241,7 +334,7 @@ object OverlayBuilder {
                     val homeIntent = Intent(Intent.ACTION_MAIN)
                     homeIntent.addCategory(Intent.CATEGORY_HOME)
                     homeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.applicationContext.startActivity(homeIntent)
+                    AppUtils.launchActivitySafely(context, homeIntent)
 
                     /// Remove overlay
                     dismissOverlay.invoke()

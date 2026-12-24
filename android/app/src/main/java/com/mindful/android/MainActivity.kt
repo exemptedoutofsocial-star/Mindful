@@ -73,6 +73,11 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
 
+    override fun onNewIntent(intent: Intent) {
+        setIntent(intent)
+        super.onNewIntent(intent)
+    }
+
     override fun onDestroy() {
         fgMethodCallHandler.dispose()
         super.onDestroy()

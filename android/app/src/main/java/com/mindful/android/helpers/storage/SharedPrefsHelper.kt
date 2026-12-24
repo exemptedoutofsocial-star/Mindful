@@ -51,6 +51,13 @@ object SharedPrefsHelper {
     private const val PREF_KEY_OFFLINE_END_ELAPSED = "offlineLearningEndElapsedMs"
     private const val PREF_KEY_OFFLINE_ALLOWLIST = "offlineLearningAllowlist"
     private const val PREF_KEY_OFFLINE_BOOT_COUNT = "offlineLearningBootCount"
+    private const val PREF_KEY_OFFLINE_PAUSE_END_WALL = "offlinePauseEndWallMs"
+    private const val PREF_KEY_OFFLINE_PAUSE_END_ELAPSED = "offlinePauseEndElapsedMs"
+    private const val PREF_KEY_OFFLINE_PAUSE_BOOT = "offlinePauseBootCount"
+    private const val PREF_KEY_YT_STUDY_BYPASS_DATE = "youtubeStudyBypassDate"
+    private const val PREF_KEY_FOCUS_ACTIVE = "focusSessionActive"
+    private const val PREF_KEY_FOCUS_START_WALL = "focusSessionStartWallMs"
+    private const val PREF_KEY_FOCUS_DURATION_SECS = "focusSessionDurationSecs"
     private const val PREF_KEY_CLOCK_SKEW_DETECTED = "clockSkewDetected"
     private const val PREF_KEY_ANKI_LOCK_DATE = "ankiUnlockedDateKey"
     private const val PREF_KEY_ANKI_LOCK_ACTIVE = "ankiLockActive"
@@ -462,6 +469,92 @@ object SharedPrefsHelper {
         return JsonUtils.parseStringSet(
             mUniquePrefs!!.getString(PREF_KEY_OFFLINE_ALLOWLIST, "[]")
         )
+    }
+
+    fun setOfflineLearningAllowlist(context: Context, allowlist: Set<String>) {
+        checkAndInitializeUniquePrefs(context)
+        val arr = JSONArray()
+        allowlist.forEach { arr.put(it) }
+        mUniquePrefs!!.edit()
+            .putString(PREF_KEY_OFFLINE_ALLOWLIST, arr.toString())
+            .apply()
+    }
+
+    // ==================== OFFLINE EMERGENCY PAUSE (5 min) ====================
+
+    fun setOfflineEmergencyPause(context: Context, durationMs: Long) {
+        checkAndInitializeUniquePrefs(context)
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        mUniquePrefs!!.edit()
+            .putLong(PREF_KEY_OFFLINE_PAUSE_END_WALL, nowWall + durationMs)
+            .putLong(PREF_KEY_OFFLINE_PAUSE_END_ELAPSED, nowElapsed + durationMs)
+            .putInt(PREF_KEY_OFFLINE_PAUSE_BOOT, getBootCount(context))
+            .apply()
+    }
+
+    fun clearOfflineEmergencyPause(context: Context) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putLong(PREF_KEY_OFFLINE_PAUSE_END_WALL, 0L)
+            .putLong(PREF_KEY_OFFLINE_PAUSE_END_ELAPSED, 0L)
+            .apply()
+    }
+
+    fun getOfflineEmergencyPauseRemainingMs(context: Context): Long {
+        checkAndInitializeUniquePrefs(context)
+        val endElapsed = mUniquePrefs!!.getLong(PREF_KEY_OFFLINE_PAUSE_END_ELAPSED, 0L)
+        val endWall = mUniquePrefs!!.getLong(PREF_KEY_OFFLINE_PAUSE_END_WALL, 0L)
+        val storedBoot = mUniquePrefs!!.getInt(PREF_KEY_OFFLINE_PAUSE_BOOT, -1)
+        val currentBoot = getBootCount(context)
+        val sameBoot = storedBoot == -1 || currentBoot == -1 || storedBoot == currentBoot
+        return when {
+            endElapsed > 0L && sameBoot -> (endElapsed - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            endWall > 0L -> (endWall - System.currentTimeMillis()).coerceAtLeast(0L)
+            else -> 0L
+        }
+    }
+
+    // ==================== YOUTUBE STUDY MODE POST-LIMIT BYPASS ====================
+
+    fun getSetYoutubeStudyBypassDateKey(context: Context, dateKey: String?): String {
+        checkAndInitializeUniquePrefs(context)
+        if (dateKey != null) {
+            mUniquePrefs!!.edit().putString(PREF_KEY_YT_STUDY_BYPASS_DATE, dateKey).apply()
+            return dateKey
+        }
+        return mUniquePrefs!!.getString(PREF_KEY_YT_STUDY_BYPASS_DATE, "") ?: ""
+    }
+
+    // ==================== FOCUS SESSION STATE (for Blackout Launcher) ====================
+
+    fun setFocusSessionMeta(
+        context: Context,
+        active: Boolean,
+        startWallMs: Long = 0L,
+        durationSecs: Int = 0,
+    ) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putBoolean(PREF_KEY_FOCUS_ACTIVE, active)
+            .putLong(PREF_KEY_FOCUS_START_WALL, if (active) startWallMs else 0L)
+            .putInt(PREF_KEY_FOCUS_DURATION_SECS, if (active) durationSecs else 0)
+            .apply()
+    }
+
+    fun isFocusSessionActive(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getBoolean(PREF_KEY_FOCUS_ACTIVE, false)
+    }
+
+    fun getFocusSessionStartWallMs(context: Context): Long {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getLong(PREF_KEY_FOCUS_START_WALL, 0L)
+    }
+
+    fun getFocusSessionDurationSecs(context: Context): Int {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getInt(PREF_KEY_FOCUS_DURATION_SECS, 0)
     }
 
     // ==================== MORNING PLANNER & ANKI LOCK ====================

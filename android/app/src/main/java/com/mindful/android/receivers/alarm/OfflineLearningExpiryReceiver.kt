@@ -67,6 +67,7 @@ class OfflineLearningExpiryReceiver : BroadcastReceiver() {
 
         fun finish(context: Context) {
             SharedPrefsHelper.clearOfflineLearningLockout(context)
+            SharedPrefsHelper.clearOfflineEmergencyPause(context)
             val alarm = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pending = pendingIntent(context)
             alarm.cancel(pending)

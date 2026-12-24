@@ -111,6 +111,15 @@
 
         </activity>
 
+        <activity
+            android:name=".BlackoutLauncherActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="false"
+            android:theme="@style/Theme.Mindful.Blackout"
+            tools:ignore="UnusedAttribute" />
+
         <!-- _________________________________________________________________________________ -->
         <!-- ____________________________ WIDGET PROVIDERS ___________________________________ -->
         <!-- _________________________________________________________________________________ -->

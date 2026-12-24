@@ -38,6 +38,10 @@ class MindfulTrackerService : Service() {
     val getLaunchTrackingManager get() = launchTrackingManager
     private val handler = Handler(Looper.getMainLooper())
     private val offlineExpiry = Runnable { refreshStudyConfig() }
+    private val offlinePauseExpiry = Runnable {
+        SharedPrefsHelper.clearOfflineEmergencyPause(this)
+        refreshStudyConfig()
+    }
     private val ankiExecutor = Executors.newSingleThreadExecutor()
     private var ankiQueryInFlight = false
     private val ankiCheck = object : Runnable {
@@ -81,9 +85,24 @@ class MindfulTrackerService : Service() {
     private var trackingDisposed = false
 
     override fun onCreate() {
-        overlayManager = OverlayManager(this) {
-            launchTrackingManager.onExplicitMindfulNavigation()
-        }
+        overlayManager = OverlayManager(
+            context = this,
+            onNavigateToTarget = { targetPackage ->
+                launchTrackingManager.grantNavigationGrace(targetPackage)
+            },
+            onRefreshYoutubeStudy = {
+                restrictionManager.refreshStudyConfig(checkIdle = false)
+            },
+            onOpenOfflineLauncher = {
+                com.mindful.android.utils.AppUtils.launchActivitySafely(
+                    this,
+                    com.mindful.android.BlackoutLauncherActivity.createIntent(
+                        this,
+                        com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+                    )
+                )
+            },
+        )
         reminderManager = ReminderManager(overlayManager) { packageName ->
             launchTrackingManager.recheckIfCurrent(packageName)
         }
@@ -136,9 +155,15 @@ class MindfulTrackerService : Service() {
 
     private fun scheduleOfflineExpiry() {
         handler.removeCallbacks(offlineExpiry)
+        handler.removeCallbacks(offlinePauseExpiry)
         val remaining = SharedPrefsHelper.getOfflineLearningRemainingMs(this)
         if (remaining > 0L) {
             handler.postDelayed(offlineExpiry, remaining)
+            val pauseRemaining = SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this)
+            if (pauseRemaining > 0L) {
+                overlayManager.dismissOverlayOfType(RestrictionType.OFFLINE_LEARNING)
+                handler.postDelayed(offlinePauseExpiry, pauseRemaining)
+            }
         } else {
             if (SharedPrefsHelper.getOfflineLearningEndWallMs(this) > 0L ||
                 SharedPrefsHelper.getOfflineLearningEndElapsedMs(this) > 0L
@@ -191,6 +216,9 @@ class MindfulTrackerService : Service() {
                 return
             }
 
+            val isHomeLauncher = packageName in com.mindful.android.helpers.device.ImpSystemAppsHelper
+                .getHomeLauncherPackages(packageManager, this.packageName)
+
             /// check current restrictions
             restrictionManager.finishHourlyObservation()
             val currentOrFutureState = restrictionManager.isAppRestricted(packageName, countLaunch)
@@ -205,6 +233,27 @@ class MindfulTrackerService : Service() {
             currentOrFutureState?.let {
                 /// Already restricted
                 if (it.timeLeftMillis <= 0L) {
+                    // Route Home screen straight into the dedicated Blackout Launcher
+                    // during Offline Mode or Online/Normal Focus Mode (with blackout option enabled).
+                    if (isHomeLauncher && (it.type == RestrictionType.OFFLINE_LEARNING ||
+                            (it.type == RestrictionType.FOCUS && restrictionManager.isFocusBlackoutActive()))
+                    ) {
+                        val mode = if (it.type == RestrictionType.OFFLINE_LEARNING) {
+                            com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+                        } else {
+                            com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
+                        }
+                        launchTrackingManager.grantNavigationGrace(this.packageName, 1_500L)
+                        val launched = com.mindful.android.utils.AppUtils.launchActivitySafely(
+                            this,
+                            com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
+                        )
+                        if (launched) {
+                            overlayManager.dismissSheetOverlay()
+                            return
+                        }
+                    }
+
                     overlayManager.showSheetOverlay(
                         packageName = packageName,
                         restrictionState = it,

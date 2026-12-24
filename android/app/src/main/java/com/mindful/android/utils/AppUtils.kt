@@ -1,5 +1,6 @@
 package com.mindful.android.utils
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -10,30 +11,86 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import com.mindful.android.MainActivity
 import java.io.ByteArrayOutputStream
 
 object AppUtils {
+
+    private val RAW_PACKAGE_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+){2,}$")
+
+    /**
+     * Returns true if [label] looks like a raw Android package identifier (e.g. `com.foo.bar`)
+     * rather than a human-readable app name.
+     */
+    fun isRawPackageName(label: String): Boolean {
+        val trimmed = label.trim()
+        return trimmed.isEmpty() || RAW_PACKAGE_REGEX.matches(trimmed) ||
+            trimmed.startsWith("com.") || trimmed.contains(".com.")
+    }
 
     /**
      * Creates a intent for Mindful with the provided URI.
      *
      * @param context          The application context.
      * @param uriString          The string representation of URI.
-     * @return The pending intent.
+     * @return The intent targeting [MainActivity].
      */
     fun getIntentForMindfulUri(
         context: Context,
         uriString: String = "com.mindful.android://open/home",
     ): Intent {
-        val appIntent = Intent(
+        return Intent(
             Intent.ACTION_VIEW,
-            Uri.parse(uriString)
+            Uri.parse(uriString),
+            context.applicationContext,
+            MainActivity::class.java
         ).apply {
             `package` = context.packageName
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+    }
+
+    /**
+     * Launches an Activity reliably even from a foreground Service / overlay window on
+     * Android 10–16 and strict OEM ROMs (MIUI/HyperOS/ColorOS/OneUI).
+     */
+    fun launchActivitySafely(context: Context, intent: Intent): Boolean {
+        val appContext = context.applicationContext
+        val safeIntent = Intent(intent).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-        return appIntent
+        return runCatching {
+            val requestCode = (safeIntent.component?.className ?: safeIntent.dataString ?: safeIntent.`package` ?: "launch").hashCode()
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                requestCode,
+                safeIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val options = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                pendingIntent.send(options.toBundle())
+            } else {
+                pendingIntent.send()
+            }
+            true
+        }.getOrElse { piErr ->
+            Log.w("Mindful.AppUtils", "PendingIntent launch failed, falling back to startActivity", piErr)
+            runCatching {
+                appContext.startActivity(safeIntent)
+                true
+            }.getOrElse { err ->
+                Log.e("Mindful.AppUtils", "Failed to launch activity: $safeIntent", err)
+                false
+            }
+        }
     }
 
     /**

@@ -26,6 +26,7 @@ class RestrictionManager(
 
     val isIdle: Boolean
         get() = focusedApps.isEmpty()
+                && !isFocusSessionActive
                 && bedtimeApps.isEmpty()
                 && appsRestrictions.isEmpty()
                 && restrictionGroups.isEmpty()
@@ -41,6 +42,7 @@ class RestrictionManager(
     // Focus & Break
     @Volatile private var focusedApps = setOf<String>()
     @Volatile private var isFocusOnBreak = false
+    @Volatile private var isFocusSessionActive = SharedPrefsHelper.isFocusSessionActive(context)
     @Volatile private var bedtimeApps = setOf<String>()
 
     // Study config (chat windows, morning Anki, etc.)
@@ -142,6 +144,9 @@ class RestrictionManager(
         studyConfig = StudyConfig.fromJson(
             SharedPrefsHelper.getSetStudyConfigJson(context, null)
         )
+        isFocusSessionActive = SharedPrefsHelper.isFocusSessionActive(context)
+        // Clear cached YouTube restriction entries when Study Mode state changes
+        alreadyRestrictedApps.keys.removeAll { isYoutubePackage(it) }
         if (checkIdle) stopIfNoUsage.invoke()
     }
 
@@ -150,8 +155,41 @@ class RestrictionManager(
         Log.d(TAG, "setFocusOnBreak: Pomodoro break mode = $onBreak")
     }
 
+    fun setFocusSessionActive(active: Boolean) {
+        isFocusSessionActive = active
+        if (!active) {
+            isFocusOnBreak = false
+            stopIfNoUsage.invoke()
+        }
+    }
+
+    fun isFocusBlackoutActive(): Boolean =
+        !isFocusOnBreak && isFocusSessionActive && studyConfig.focusBlackoutLauncherEnabled
+
     fun isOfflineLearningActive(): Boolean =
         SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
+
+    fun isOfflineEnforcingNow(): Boolean =
+        isOfflineLearningActive() && SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(context) <= 0L
+
+    private fun isYoutubePackage(packageName: String): Boolean =
+        packageName == AppConstants.YOUTUBE_PACKAGE ||
+            packageName.endsWith(AppConstants.YOUTUBE_CLIENT_PACKAGE_SUFFIX)
+
+    private fun isYoutubeStudyBypassActive(packageName: String): Boolean {
+        if (!isYoutubePackage(packageName)) return false
+        if (!studyConfig.youtubeStudyEnabled) return false
+        if (studyConfig.allowedYoutubeChannelIds.isEmpty() && studyConfig.allowedYoutubeHandles.isEmpty()) {
+            return false
+        }
+        if (SharedPrefsHelper.getSetYoutubeStudyBypassDateKey(context, null) != DateTimeUtils.todayDateKey()) {
+            return false
+        }
+        return com.mindful.android.utils.Utils.isServiceRunning(
+            context,
+            com.mindful.android.services.accessibility.MindfulAccessibilityService::class.java
+        )
+    }
 
     private fun hasActiveMorningAnkiGate(): Boolean =
         studyConfig.morningPlannerEnabled && studyConfig.morningAnkiMandatory &&
@@ -196,6 +234,7 @@ class RestrictionManager(
         focusedApps = apps ?: emptySet()
         if (apps == null) {
             isFocusOnBreak = false
+            isFocusSessionActive = SharedPrefsHelper.isFocusSessionActive(context)
             stopIfNoUsage.invoke()
         }
         Log.d(TAG, "updateFocusedApps: Focus apps updated: $focusedApps")
@@ -212,11 +251,12 @@ class RestrictionManager(
      * Evaluates rule precedence for [packageName]:
      * 1. Offline Learning Lockout (highest; only allowlisted study apps + Mindful allowed)
      * 2. Mandatory Morning Anki Lock (blocks non-allowlisted apps until deck due == 0)
-     * 3. Active Focus Session (relaxed on Pomodoro break)
+     * 3. Active Focus Session (relaxed on Pomodoro break; optionally blocks Home -> Blackout Launcher)
      * 4. Bedtime Schedule
      * 5. Scheduled Chat Window (independent from Instagram Direct-only)
      * 6. App/Group Active Periods, Launch Limits (persisted), and Screen-Time Timers
-     *    (remain in force even during Pomodoro breaks)
+     *    (remain in force even during Pomodoro breaks; YouTube Study Mode can bypass timer/launch
+     *    limits once explicitly enabled with channels and active Accessibility enforcement)
      */
     fun isAppRestricted(packageName: String, countLaunch: Boolean = true): RestrictionState? {
         // Never block Mindful itself or System UI
@@ -230,8 +270,8 @@ class RestrictionManager(
             resetCache()
         }
 
-        // Precedence 1: Offline Learning Lockout
-        if (isOfflineLearningActive()) {
+        // Precedence 1: Offline Learning Lockout (respects 5-min Emergency Pause when outside Invincible Mode)
+        if (isOfflineEnforcingNow()) {
             val allowlist = SharedPrefsHelper.getOfflineLearningAllowlist(context)
             if (packageName !in allowlist) {
                 return RestrictionState(
@@ -263,8 +303,24 @@ class RestrictionManager(
             }
         }
 
-        // Precedence 3 & 4: Focus (relaxed on Pomodoro break), Bedtime, Cached
-        val alreadyRestrictedState = evaluateIfAlreadyRestricted(packageName)
+        // Precedence 3a: Focus Mode Blackout Launcher redirect for Home screen
+        if (isFocusBlackoutActive() &&
+            packageName in com.mindful.android.helpers.device.ImpSystemAppsHelper.getHomeLauncherPackages(
+                context.packageManager,
+                context.packageName
+            )
+        ) {
+            return RestrictionState(
+                type = RestrictionType.FOCUS,
+                detail = "Focus Mode launcher is active.",
+                actionLabel = "Open Focus Launcher",
+            )
+        }
+
+        val ytStudyBypass = isYoutubeStudyBypassActive(packageName)
+
+        // Precedence 3b & 4: Focus (relaxed on Pomodoro break), Bedtime, Cached
+        val alreadyRestrictedState = evaluateIfAlreadyRestricted(packageName, ytStudyBypass)
         if (alreadyRestrictedState != null) {
             return alreadyRestrictedState
         }
@@ -340,7 +396,7 @@ class RestrictionManager(
 
         // Precedence 6a: Persistent app launch count
         val launchCount = appsLaunchCount.getOrDefault(packageName, 0) + if (countLaunch) 1 else 0
-        if ((restriction.launchLimit > 0) && (launchCount > restriction.launchLimit)) {
+        if (!ytStudyBypass && (restriction.launchLimit > 0) && (launchCount > restriction.launchLimit)) {
             return RestrictionState(type = RestrictionType.LAUNCH_COUNT).also {
                 alreadyRestrictedApps[packageName] = it
             }
@@ -353,14 +409,19 @@ class RestrictionManager(
         // Precedence 6b: Evaluate active periods
         evaluateActivePeriodLimit(restriction, futureStates)?.let { return it }
 
-        // Precedence 6c: Evaluate screen time
-        evaluateScreenTimeLimit(restriction, futureStates)?.let { return it }
+        // Precedence 6c: Evaluate screen time (skipped only when YouTube Study Mode bypass is active)
+        if (!ytStudyBypass) {
+            evaluateScreenTimeLimit(restriction, futureStates)?.let { return it }
+        }
 
         // Return the nearest expiration (hourly DM OR daily limit OR active period)
         return futureStates.minByOrNull { it.timeLeftMillis }
     }
 
-    private fun evaluateIfAlreadyRestricted(packageName: String): RestrictionState? {
+    private fun evaluateIfAlreadyRestricted(
+        packageName: String,
+        ytStudyBypass: Boolean = false,
+    ): RestrictionState? {
         return when {
             !isFocusOnBreak && focusedApps.contains(packageName) -> RestrictionState(
                 type = RestrictionType.FOCUS,
@@ -372,7 +433,16 @@ class RestrictionManager(
                 detail = "Blocked by your Bedtime schedule.",
             )
 
-            alreadyRestrictedApps.containsKey(packageName) -> alreadyRestrictedApps[packageName]
+            alreadyRestrictedApps.containsKey(packageName) -> {
+                val cached = alreadyRestrictedApps[packageName]
+                if (ytStudyBypass && (cached?.type == RestrictionType.APP_TIMER ||
+                        cached?.type == RestrictionType.GROUP_TIMER ||
+                        cached?.type == RestrictionType.LAUNCH_COUNT)) {
+                    null
+                } else {
+                    cached
+                }
+            }
             else -> null
         }
     }

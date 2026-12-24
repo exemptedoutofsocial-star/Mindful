@@ -96,4 +96,21 @@ void main() {
     expect(restored.hourlyChatLimitMins, 1);
     expect(restored.morningPlannerTod, 1439);
   });
+
+  test('offline allowlist, recents blocking, and focus blackout launcher round-trip', () {
+    const defaults = StudyConfig();
+    expect(defaults.offlineLearningAllowlist, isEmpty);
+    expect(defaults.offlineBlockRecents, isTrue);
+    expect(defaults.focusBlackoutLauncherEnabled, isFalse);
+
+    final updated = defaults.copyWith(
+      offlineLearningAllowlist: ['com.ichi2.anki', 'com.google.android.apps.docs'],
+      offlineBlockRecents: false,
+      focusBlackoutLauncherEnabled: true,
+    );
+    final restored = StudyConfig.fromJsonString(jsonEncode(updated.toJson()));
+    expect(restored.offlineLearningAllowlist, ['com.ichi2.anki', 'com.google.android.apps.docs']);
+    expect(restored.offlineBlockRecents, isFalse);
+    expect(restored.focusBlackoutLauncherEnabled, isTrue);
+  });
 }

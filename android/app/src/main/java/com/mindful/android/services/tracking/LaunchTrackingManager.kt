@@ -189,12 +189,42 @@ class LaunchTrackingManager(
         Log.d(TAG, "findLaunchedApp: Opened app:$lastLaunchedApp Active apps: $snapshot ")
     }
 
+    @Volatile
+    private var navigationGraceUntilElapsed: Long = 0L
+    @Volatile
+    private var navigationGraceAllowedPackage: String? = null
+
+    /**
+     * Grants a brief grace period after the user clicks an overlay action button
+     * (e.g. Open AnkiDroid / Open Study Dock / Return to Mindful) so transient
+     * Home-screen events during the activity transition never re-open the overlay in a loop.
+     */
+    fun grantNavigationGrace(targetPackage: String?, durationMs: Long = 2_500L) {
+        navigationGraceAllowedPackage = targetPackage
+        navigationGraceUntilElapsed = android.os.SystemClock.elapsedRealtime() + durationMs
+        if (!targetPackage.isNullOrEmpty()) {
+            lastLaunchedApp = targetPackage
+        }
+    }
+
     /**
      * Check and Invoke method when new app is launched and tracking is not paused.
      */
     private fun invokeNewAppLaunched(packageName: String, countLaunch: Boolean = true) {
         if (!deviceUnlocked) return
         if (ignoreLaunch(packageName)) return
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (nowElapsed < navigationGraceUntilElapsed) {
+            val target = navigationGraceAllowedPackage
+            if (target != null && packageName == target) {
+                // Reached target — clear grace immediately and proceed
+                navigationGraceUntilElapsed = 0L
+                navigationGraceAllowedPackage = null
+            } else {
+                // Ignore transient Home/SystemUI bounce while target Activity comes to front
+                return
+            }
+        }
         val changedPackage = packageName != lastLaunchedApp
         lastLaunchedApp = packageName
         if (packageName.isEmpty()) return
@@ -217,6 +247,7 @@ class LaunchTrackingManager(
     }
 
     fun onExplicitMindfulNavigation() {
+        grantNavigationGrace(context.packageName)
         submitIfRunning { invokeNewAppLaunched(context.packageName, false) }
     }
 

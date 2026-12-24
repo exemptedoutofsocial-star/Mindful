@@ -3,16 +3,19 @@ import 'dart:async';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mindful/config/app_constants.dart';
 import 'package:mindful/config/navigation/app_routes.dart';
 import 'package:mindful/core/enums/item_position.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/core/extensions/ext_widget.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
+import 'package:mindful/models/app_info.dart';
 import 'package:mindful/models/study_models.dart';
 import 'package:mindful/providers/apps/apps_info_provider.dart';
 import 'package:mindful/providers/focus/focus_mode_provider.dart';
 import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/providers/system/parental_controls_provider.dart';
+import 'package:mindful/ui/common/application_icon.dart';
 import 'package:mindful/ui/common/content_section_header.dart';
 import 'package:mindful/ui/common/default_list_tile.dart';
 import 'package:mindful/ui/common/rounded_container.dart';
@@ -21,6 +24,21 @@ import 'package:mindful/ui/common/sliver_tabs_bottom_padding.dart';
 import 'package:mindful/ui/common/styled_text.dart';
 import 'package:mindful/ui/controllers/tab_controller_provider.dart';
 import 'package:mindful/ui/dialogs/confirmation_dialog.dart';
+import 'package:mindful/ui/screens/focus/focus_mode/focus_distracting_apps_list.dart';
+
+/// Returns `true` for raw package-like strings such as `com.foo.bar` so they
+/// are never shown as app display names.
+bool _isRawPackageLabel(String label) {
+  final trimmed = label.trim();
+  if (trimmed.isEmpty) return true;
+  if (trimmed.startsWith('com.') || trimmed.contains('.com.')) return true;
+  return RegExp(r'^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+){2,}$').hasMatch(trimmed);
+}
+
+bool _isDisplayableStudyApp(AppInfo app) =>
+    app.packageName != AppConstants.removedAppPackage &&
+    app.packageName != AppConstants.tetheringAppPackage &&
+    !_isRawPackageLabel(app.name);
 
 /// Returns `true` if relaxing/disabling a restriction is permitted right now.
 /// Under Invincible strict mode, weakening actions are blocked outside the
@@ -157,7 +175,7 @@ class _PomodoroTab extends ConsumerWidget {
                           if (!await notifier.start(focus: focus) || !context.mounted) return;
                           if (focusState.focusProfile.distractingApps.isEmpty && context.mounted) {
                             context.showSnackAlert(
-                              "Pomodoro started. Add distracting apps in Focus Mode to block them during work rounds.",
+                              "Pomodoro started. Select distracting apps below to block them during work rounds.",
                             );
                           }
                         },
@@ -255,7 +273,7 @@ class _PomodoroTab extends ConsumerWidget {
           ),
         ).sliver,
         DefaultListTile(
-          position: ItemPosition.bottom,
+          position: ItemPosition.mid,
           titleText: "Rounds",
           subtitleText: "${pomo.totalRounds} rounds",
           trailing: Row(
@@ -280,6 +298,31 @@ class _PomodoroTab extends ConsumerWidget {
             ],
           ),
         ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Block Home & use Blackout Launcher",
+          subtitleText:
+              "Redirects Home screen to Mindful's minimal launcher during focus rounds.",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.focusBlackoutLauncherEnabled),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.focusBlackoutLauncherEnabled &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    focusBlackoutLauncherEnabled:
+                        !cfg.focusBlackoutLauncherEnabled,
+                  ),
+                );
+          },
+        ).sliver,
+        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+        const FocusDistractingAppsList(),
         const SliverTabsBottomPadding(),
       ],
     );
@@ -306,7 +349,10 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
   bool _hasLoadedInitialAllowlist = false;
   Timer? _timer;
   bool? _hasDndAccess;
+  bool _isDeviceOwner = false;
   bool _refreshing = false;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
 
   @override
   void initState() {
@@ -320,6 +366,7 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -329,17 +376,23 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
     try {
       final status = await MethodChannelService.instance.getOfflineLearningStatus();
       final hasDnd = await MethodChannelService.instance.getAndAskDndPermission();
+      final isOwner = await MethodChannelService.instance.isDeviceOwnerApp();
       if (!mounted) return;
       final active = status['isActive'] as bool? ?? false;
       final nativeAllowlist =
           (status['allowlist'] as List?)?.cast<String>() ?? [];
+      final savedCfgAllowlist = ref.read(studyConfigProvider).offlineLearningAllowlist;
       setState(() {
         _hasDndAccess = hasDnd;
+        _isDeviceOwner = isOwner;
         _isActive = active;
         _remainingSec = (status['remainingSeconds'] as num?)?.toInt() ?? 0;
-        // Only overwrite the user's selections on initial load or while locked.
-        if (!_hasLoadedInitialAllowlist || active) {
-          _allowlist = nativeAllowlist;
+        // Prefer the locked snapshot while active; otherwise load saved StudyConfig allowlist.
+        if (active) {
+          _allowlist = nativeAllowlist.isNotEmpty ? nativeAllowlist : savedCfgAllowlist;
+          _hasLoadedInitialAllowlist = true;
+        } else if (!_hasLoadedInitialAllowlist) {
+          _allowlist = savedCfgAllowlist.isNotEmpty ? savedCfgAllowlist : nativeAllowlist;
           _hasLoadedInitialAllowlist = true;
         }
       });
@@ -353,7 +406,22 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
     if (state == AppLifecycleState.resumed) _refresh();
   }
 
+  Future<void> _toggleAllowlistApp(String pkg, bool selected) async {
+    final next = selected
+        ? _allowlist.where((p) => p != pkg).toList()
+        : [..._allowlist.where((p) => p != pkg), pkg];
+    setState(() => _allowlist = next);
+    final cfg = ref.read(studyConfigProvider);
+    await ref.read(studyConfigProvider.notifier).update(
+          cfg.copyWith(offlineLearningAllowlist: next),
+        );
+  }
+
   Future<void> _startLockout() async {
+    final cfg = ref.read(studyConfigProvider);
+    await ref.read(studyConfigProvider.notifier).update(
+          cfg.copyWith(offlineLearningAllowlist: _allowlist),
+        );
     await MethodChannelService.instance.startOfflineLearningLockout(
       durationMinutes: _durationMins,
       allowlist: _allowlist,
@@ -386,6 +454,35 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
   Widget build(BuildContext context) {
     final appsAsync = ref.watch(appsInfoProvider);
     final appsMap = appsAsync.value ?? {};
+    final blockRecents = ref.watch(
+      studyConfigProvider.select((v) => v.offlineBlockRecents),
+    );
+    final savedCfgAllowlist = ref.watch(
+      studyConfigProvider.select((v) => v.offlineLearningAllowlist),
+    );
+    final activeAllowlist = (!_isActive && !_hasLoadedInitialAllowlist && savedCfgAllowlist.isNotEmpty)
+        ? savedCfgAllowlist
+        : _allowlist;
+
+    // Filter out raw `.com.` package entries and Mindful dummy entries
+    final displayableApps = appsMap.values
+        .where(_isDisplayableStudyApp)
+        .where((app) =>
+            _searchQuery.isEmpty ||
+            app.name.toLowerCase().contains(_searchQuery))
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+    final enabledApps = activeAllowlist
+        .map((pkg) => appsMap[pkg])
+        .whereType<AppInfo>()
+        .where(_isDisplayableStudyApp)
+        .toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+    final otherApps = displayableApps
+        .where((app) => !activeAllowlist.contains(app.packageName))
+        .toList();
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
@@ -401,7 +498,7 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
                 StyledText(
                   _isActive
                       ? "Lockout Active • ${(_remainingSec ~/ 60)}m ${(_remainingSec % 60)}s left"
-                      : "Timed lockout with an allowlisted study-app dock",
+                      : "Timed blackout launcher with saved study-app dock",
                   fontSize: 15,
                   fontWeight: FontWeight.bold,
                 ),
@@ -435,6 +532,21 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
                     onPressed: _startLockout,
                   ),
                 ] else ...[
+                  FilledButton.icon(
+                    icon: const Icon(FluentIcons.phone_lock_20_filled),
+                    label: const Text("Open Blackout Launcher"),
+                    onPressed: () => MethodChannelService.instance
+                        .openBlackoutLauncher(mode: 'offline'),
+                  ),
+                  const SizedBox(height: 8),
+                  if (!_isDeviceOwner)
+                    OutlinedButton.icon(
+                      icon: const Icon(FluentIcons.pin_20_regular),
+                      label: const Text("Pin Screen (Disable Swipe-Up Recents)"),
+                      onPressed: () => MethodChannelService.instance
+                          .openBlackoutLauncher(mode: 'offline', requestPin: true),
+                    ),
+                  if (!_isDeviceOwner) const SizedBox(height: 8),
                   OutlinedButton.icon(
                     icon: const Icon(FluentIcons.warning_20_regular),
                     label: const Text("Emergency Release"),
@@ -446,7 +558,26 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
           ),
         ).sliver,
         DefaultListTile(
-          position: ItemPosition.mid,
+          position: ItemPosition.top,
+          titleText: "Fullscreen & Block Recents",
+          subtitleText: _isDeviceOwner
+              ? "Device Owner active: OS-level kiosk lock disables swipe-up recents & Home."
+              : "Keeps Blackout Launcher fullscreen and blocks recents via Accessibility (or use Pin Screen for OS lock).",
+          switchValue: blockRecents,
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.offlineBlockRecents &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(offlineBlockRecents: !cfg.offlineBlockRecents),
+                );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
           titleText: "Auto Do Not Disturb (Block Notifications)",
           subtitleText: _hasDndAccess == true
               ? "Do Not Disturb access granted. Restores only DND activated by Mindful."
@@ -493,55 +624,107 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
               child: const Text("Grant Do Not Disturb access"),
             ),
           ).sliver,
-        ContentSectionHeader(title: "Study-App Dock (Allowlist)").sliver,
-        if (_allowlist.isNotEmpty)
+        ContentSectionHeader(
+          title: "Enabled Dock Apps (${enabledApps.length})",
+        ).sliver,
+        if (enabledApps.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: StyledText(
+              "No apps selected yet. Toggle study apps below to save them in your dock.",
+              fontSize: 13,
+              isSubtitle: true,
+            ),
+          ).sliver
+        else
           SliverList(
             delegate: SliverChildBuilderDelegate(
               (context, i) {
-                final pkg = _allowlist[i];
-                final name = appsMap[pkg]?.name ?? pkg;
+                final app = enabledApps[i];
+                final position = enabledApps.length == 1
+                    ? ItemPosition.none
+                    : i == 0
+                        ? ItemPosition.top
+                        : i == enabledApps.length - 1
+                            ? ItemPosition.bottom
+                            : ItemPosition.mid;
                 return DefaultListTile(
-                  position: ItemPosition.mid,
-                  titleText: name,
-                  subtitleText: pkg,
-                  trailing: IconButton(
-                    icon: const Icon(FluentIcons.open_20_regular),
-                    onPressed: () =>
-                        MethodChannelService.instance.openAppWithPackage(pkg),
+                  position: position,
+                  leading: ApplicationIcon(appInfo: app, size: 18),
+                  titleText: app.name,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: "Open",
+                        icon: const Icon(FluentIcons.open_20_regular),
+                        onPressed: () => MethodChannelService.instance
+                            .openAppWithPackage(app.packageName),
+                      ),
+                      if (!_isActive)
+                        IconButton(
+                          tooltip: "Remove",
+                          icon: const Icon(FluentIcons.dismiss_circle_20_regular),
+                          onPressed: () =>
+                              _toggleAllowlistApp(app.packageName, true),
+                        ),
+                    ],
                   ),
-                  onPressed: () =>
-                      MethodChannelService.instance.openAppWithPackage(pkg),
+                  onPressed: () => MethodChannelService.instance
+                      .openAppWithPackage(app.packageName),
                 );
               },
-              childCount: _allowlist.length,
+              childCount: enabledApps.length,
             ),
           ),
-        if (!_isActive)
+        if (!_isActive) ...[
+          ContentSectionHeader(title: "Select Apps for Dock").sliver,
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) =>
+                  setState(() => _searchQuery = v.trim().toLowerCase()),
+              decoration: InputDecoration(
+                hintText: "Search apps...",
+                prefixIcon: const Icon(FluentIcons.search_20_regular),
+                suffixIcon: _searchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(FluentIcons.dismiss_20_regular),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                      ),
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ).sliver,
           SliverList(
             delegate: SliverChildBuilderDelegate(
               (context, i) {
-                final entry = appsMap.entries.elementAt(i);
-                final pkg = entry.key;
-                final selected = _allowlist.contains(pkg);
+                final app = otherApps[i];
+                final position = otherApps.length == 1
+                    ? ItemPosition.none
+                    : i == 0
+                        ? ItemPosition.top
+                        : i == otherApps.length - 1
+                            ? ItemPosition.bottom
+                            : ItemPosition.mid;
                 return DefaultListTile(
-                  position: ItemPosition.mid,
-                  titleText: entry.value.name,
-                  subtitleText: pkg,
-                  switchValue: selected,
-                  onPressed: () {
-                    setState(() {
-                      if (selected) {
-                        _allowlist = _allowlist.where((p) => p != pkg).toList();
-                      } else {
-                        _allowlist = [..._allowlist, pkg];
-                      }
-                    });
-                  },
+                  position: position,
+                  leading: ApplicationIcon(appInfo: app, size: 18),
+                  titleText: app.name,
+                  switchValue: false,
+                  onPressed: () => _toggleAllowlistApp(app.packageName, false),
                 );
               },
-              childCount: appsMap.length,
+              childCount: otherApps.length,
             ),
           ),
+        ],
         const SliverTabsBottomPadding(),
       ],
     );
@@ -603,7 +786,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
     final cfg = ref.watch(studyConfigProvider);
     final notifier = ref.read(studyConfigProvider.notifier);
     final appsMap = ref.watch(appsInfoProvider).value ?? {};
-    final sortedApps = appsMap.entries.toList()
+    final sortedApps = appsMap.entries
+        .where((e) => _isDisplayableStudyApp(e.value))
+        .toList()
       ..sort((a, b) => a.value.name.compareTo(b.value.name));
 
     return CustomScrollView(
@@ -615,7 +800,7 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.top,
           titleText: "Enable YouTube Study Mode",
           subtitleText:
-              "Allow only approved channel IDs (UC...) or @handles. Shorts blocking remains independent.",
+              "Allow only approved channel IDs (UC...) or @handles. Also switchable from the YouTube limit overlay.",
           switchValue: cfg.youtubeStudyEnabled,
           onPressed: () async {
             if (cfg.youtubeStudyEnabled &&
@@ -966,8 +1151,8 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                 final selected = cfg.chatApps.contains(pkg);
                 return DefaultListTile(
                   position: ItemPosition.mid,
+                  leading: ApplicationIcon(appInfo: entry.value, size: 18),
                   titleText: entry.value.name,
-                  subtitleText: pkg,
                   switchValue: selected,
                   onPressed: () async {
                     final next = [...cfg.chatApps];

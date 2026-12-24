@@ -29,8 +29,13 @@ data class StudyConfig(
     val hourlyChatLimitEnabled: Boolean = false,
     val hourlyChatLimitMins: Int = 10,
 
-    // Offline Learning Auto-DND
+    // Offline Learning Auto-DND, saved allowlist & fullscreen/recents lock
     val offlineLearningAutoDnd: Boolean = true,
+    val offlineLearningAllowlist: Set<String> = emptySet(),
+    val offlineBlockRecents: Boolean = true,
+
+    // Online / Normal Focus Mode blackout launcher option
+    val focusBlackoutLauncherEnabled: Boolean = false,
 
     // Morning Planner & Mandatory Anki
     val morningPlannerEnabled: Boolean = false,
@@ -67,6 +72,8 @@ data class StudyConfig(
                 !chatApps.containsAll(previous.chatApps) ||
                 hourlyChatLimitMins > previous.hourlyChatLimitMins)) ||
             (previous.offlineLearningAutoDnd && !offlineLearningAutoDnd) ||
+            (previous.offlineBlockRecents && !offlineBlockRecents) ||
+            (previous.focusBlackoutLauncherEnabled && !focusBlackoutLauncherEnabled) ||
             (previous.morningPlannerEnabled && (!morningPlannerEnabled ||
                 morningPlannerTod != previous.morningPlannerTod)) ||
             (previous.morningAnkiMandatory && (!morningAnkiMandatory ||
@@ -108,6 +115,14 @@ data class StudyConfig(
             if (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) return null
             if (uri.userInfo != null) return null
             return uri.host?.let { Utils.normalizeHost(it) }?.takeIf { it.isNotEmpty() }
+        }
+
+        fun enableYoutubeStudyInJson(rawJson: String): String {
+            val obj = runCatching {
+                if (rawJson.isBlank() || rawJson == "{}") JSONObject() else JSONObject(rawJson)
+            }.getOrDefault(JSONObject())
+            obj.put("youtubeStudyEnabled", true)
+            return obj.toString()
         }
 
         fun fromJson(json: String): StudyConfig {
@@ -153,6 +168,11 @@ data class StudyConfig(
                     hourlyChatLimitEnabled = obj.optBoolean("hourlyChatLimitEnabled", false),
                     hourlyChatLimitMins = obj.optInt("hourlyChatLimitMins", 10).coerceIn(1, 60),
                     offlineLearningAutoDnd = obj.optBoolean("offlineLearningAutoDnd", true),
+                    offlineLearningAllowlist = JsonUtils.parseStringSet(
+                        obj.optJSONArray("offlineLearningAllowlist")?.toString()
+                    ),
+                    offlineBlockRecents = obj.optBoolean("offlineBlockRecents", true),
+                    focusBlackoutLauncherEnabled = obj.optBoolean("focusBlackoutLauncherEnabled", false),
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
                     morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60).coerceIn(0, 1439),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),

@@ -25,7 +25,9 @@ import 'package:mindful/core/extensions/ext_num.dart';
 import 'package:mindful/core/extensions/ext_widget.dart';
 import 'package:mindful/config/app_constants.dart';
 import 'package:mindful/config/hero_tags.dart';
+import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/providers/focus/focus_mode_provider.dart';
+import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/ui/common/default_fab_button.dart';
 import 'package:mindful/ui/common/flip_countdown_text.dart';
 import 'package:mindful/ui/common/scaffold_shell.dart';
@@ -156,6 +158,18 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen> {
             icon: FluentIcons.brain_circuit_20_regular,
             filledIcon: FluentIcons.brain_circuit_20_filled,
             actions: [
+              /// Open Blackout Focus Launcher
+              if (!_isCompleted &&
+                  activeSession.hasValue &&
+                  ref.watch(studyConfigProvider
+                      .select((v) => v.focusBlackoutLauncherEnabled)))
+                IconButton.filledTonal(
+                  tooltip: "Open Blackout Launcher",
+                  icon: const Icon(FluentIcons.phone_lock_20_filled),
+                  onPressed: () => MethodChannelService.instance
+                      .openBlackoutLauncher(mode: 'focus'),
+                ),
+
               /// Goal or reflection
               _isCompleted || !activeSession.hasValue
                   ? 0.vBox

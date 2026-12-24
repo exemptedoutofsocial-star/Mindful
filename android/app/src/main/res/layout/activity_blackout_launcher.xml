@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/blackout_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000"
+    android:keepScreenOn="true">
+
+    <!-- Top Mode Badge -->
+    <LinearLayout
+        android:id="@+id/blackout_mode_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="48dp"
+        android:background="@drawable/bg_blackout_pill"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="18dp"
+        android:paddingVertical="9dp">
+
+        <ImageView
+            android:layout_width="13dp"
+            android:layout_height="13dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_blackout_lock" />
+
+        <TextView
+            android:id="@+id/blackout_mode_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.16"
+            android:text="OFFLINE MODE"
+            android:textAllCaps="true"
+            android:textColor="#9CA3AF"
+            android:textSize="11sp"
+            tools:ignore="HardcodedText" />
+    </LinearLayout>
+
+    <!-- Center Countdown Clock -->
+    <TextView
+        android:id="@+id/blackout_timer_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:fontFamily="sans-serif-light"
+        android:fontFeatureSettings="tnum"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.03"
+        android:text="00:00:00"
+        android:textColor="#F2F2F2"
+        android:textSize="64sp"
+        tools:ignore="HardcodedText,UnusedAttribute" />
+
+    <!-- Bottom Dock + Emergency Pill -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="44dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp">
+
+        <!-- App Dock Container -->
+        <HorizontalScrollView
+            android:id="@+id/blackout_dock_scroll"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_blackout_dock"
+            android:overScrollMode="never"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="14dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/blackout_dock_container"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
+        <!-- Empty Dock Fallback Text (hidden when apps are present) -->
+        <TextView
+            android:id="@+id/blackout_empty_dock_btn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_blackout_dock"
+            android:fontFamily="sans-serif"
+            android:paddingHorizontal="24dp"
+            android:paddingVertical="16dp"
+            android:text="Open Mindful to add allowed apps"
+            android:textColor="#9CA3AF"
+            android:textSize="13sp"
+            android:visibility="gone"
+            tools:ignore="HardcodedText" />
+
+        <!-- Emergency (5 min) Pill Button -->
+        <LinearLayout
+            android:id="@+id/blackout_emergency_btn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:background="@drawable/bg_blackout_pill"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?android:attr/selectableItemBackgroundBorderless"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="22dp"
+            android:paddingVertical="12dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_blackout_timer" />
+
+            <TextView
+                android:id="@+id/blackout_emergency_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="Emergency (5 min)"
+                android:textColor="#D4D4D8"
+                android:textSize="14sp"
+                tools:ignore="HardcodedText" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

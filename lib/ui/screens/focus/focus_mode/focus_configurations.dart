@@ -19,6 +19,9 @@ import 'package:mindful/core/extensions/ext_duration.dart';
 import 'package:mindful/core/extensions/ext_widget.dart';
 import 'package:mindful/config/hero_tags.dart';
 import 'package:mindful/providers/focus/focus_mode_provider.dart';
+import 'package:mindful/providers/study/study_providers.dart';
+import 'package:mindful/providers/system/parental_controls_provider.dart';
+import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/ui/common/default_dropdown_tile.dart';
 import 'package:mindful/ui/common/default_expandable_list_tile.dart';
 import 'package:mindful/ui/common/default_list_tile.dart';
@@ -57,6 +60,9 @@ class FocusConfigurations extends ConsumerWidget {
         .watch(focusModeProvider.select((v) => v.activeSession.value != null));
 
     final profile = ref.watch(focusModeProvider.select((v) => v.focusProfile));
+    final blackoutEnabled = ref.watch(
+      studyConfigProvider.select((v) => v.focusBlackoutLauncherEnabled),
+    );
 
     return MultiSliver(
       children: [
@@ -117,6 +123,35 @@ class FocusConfigurations extends ConsumerWidget {
                 onPressed: () => ref
                     .read(focusModeProvider.notifier)
                     .setEnforceFocus(!profile.enforceSession),
+              ),
+
+              /// Block Home screen & switch to Mindful's Blackout Launcher
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: blackoutEnabled,
+                titleText: "Block Home & use Blackout Launcher",
+                subtitleText:
+                    "Redirects Home screen to Mindful's minimal focus launcher with your saved dock apps.",
+                onPressed: () async {
+                  if (blackoutEnabled) {
+                    await ref.read(parentalControlsProvider.notifier).init();
+                    final restricted = await MethodChannelService.instance
+                        .isInvincibleModeRestrictingNow();
+                    if (!context.mounted) return;
+                    if (restricted) {
+                      context.showSnackAlert(
+                        context.locale.invincible_mode_snack_alert,
+                      );
+                      return;
+                    }
+                  }
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          focusBlackoutLauncherEnabled: !blackoutEnabled,
+                        ),
+                      );
+                },
               ),
 
               /// Should start dnd

@@ -19,6 +19,9 @@ class StudyConfig {
   final bool hourlyChatLimitEnabled;
   final int hourlyChatLimitMins;
   final bool offlineLearningAutoDnd;
+  final List<String> offlineLearningAllowlist;
+  final bool offlineBlockRecents;
+  final bool focusBlackoutLauncherEnabled;
 
   final bool morningPlannerEnabled;
   final int morningPlannerTod;
@@ -44,6 +47,9 @@ class StudyConfig {
     this.hourlyChatLimitEnabled = false,
     this.hourlyChatLimitMins = 10,
     this.offlineLearningAutoDnd = true,
+    this.offlineLearningAllowlist = const [],
+    this.offlineBlockRecents = true,
+    this.focusBlackoutLauncherEnabled = false,
     this.morningPlannerEnabled = false,
     this.morningPlannerTod = 7 * 60,
     this.morningAnkiMandatory = false,
@@ -69,6 +75,9 @@ class StudyConfig {
     bool? hourlyChatLimitEnabled,
     int? hourlyChatLimitMins,
     bool? offlineLearningAutoDnd,
+    List<String>? offlineLearningAllowlist,
+    bool? offlineBlockRecents,
+    bool? focusBlackoutLauncherEnabled,
     bool? morningPlannerEnabled,
     int? morningPlannerTod,
     bool? morningAnkiMandatory,
@@ -101,6 +110,11 @@ class StudyConfig {
         hourlyChatLimitMins: hourlyChatLimitMins ?? this.hourlyChatLimitMins,
         offlineLearningAutoDnd:
             offlineLearningAutoDnd ?? this.offlineLearningAutoDnd,
+        offlineLearningAllowlist:
+            offlineLearningAllowlist ?? this.offlineLearningAllowlist,
+        offlineBlockRecents: offlineBlockRecents ?? this.offlineBlockRecents,
+        focusBlackoutLauncherEnabled:
+            focusBlackoutLauncherEnabled ?? this.focusBlackoutLauncherEnabled,
         morningPlannerEnabled:
             morningPlannerEnabled ?? this.morningPlannerEnabled,
         morningPlannerTod: morningPlannerTod ?? this.morningPlannerTod,
@@ -128,6 +142,9 @@ class StudyConfig {
         'hourlyChatLimitEnabled': hourlyChatLimitEnabled,
         'hourlyChatLimitMins': hourlyChatLimitMins,
         'offlineLearningAutoDnd': offlineLearningAutoDnd,
+        'offlineLearningAllowlist': offlineLearningAllowlist,
+        'offlineBlockRecents': offlineBlockRecents,
+        'focusBlackoutLauncherEnabled': focusBlackoutLauncherEnabled,
         'morningPlannerEnabled': morningPlannerEnabled,
         'morningPlannerTod': morningPlannerTod,
         'morningAnkiMandatory': morningAnkiMandatory,
@@ -166,6 +183,12 @@ class StudyConfig {
         hourlyChatLimitEnabled: map['hourlyChatLimitEnabled'] as bool? ?? false,
         hourlyChatLimitMins: (map['hourlyChatLimitMins'] as int? ?? 10).clamp(1, 60).toInt(),
         offlineLearningAutoDnd: map['offlineLearningAutoDnd'] as bool? ?? true,
+        offlineLearningAllowlist:
+            (map['offlineLearningAllowlist'] as List?)?.cast<String>() ??
+                const [],
+        offlineBlockRecents: map['offlineBlockRecents'] as bool? ?? true,
+        focusBlackoutLauncherEnabled:
+            map['focusBlackoutLauncherEnabled'] as bool? ?? false,
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
         morningPlannerTod: (map['morningPlannerTod'] as int? ?? 7 * 60).clamp(0, 1439).toInt(),
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,

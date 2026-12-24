@@ -584,6 +584,9 @@ class FgMethodCallHandler(
                     return
                 }
                 SharedPrefsHelper.getSetStudyConfigJson(context, json)
+                if (SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L) {
+                    SharedPrefsHelper.setOfflineLearningAllowlist(context, cfg.offlineLearningAllowlist)
+                }
                 if (!cfg.morningPlannerEnabled || !cfg.morningAnkiMandatory) {
                     SharedPrefsHelper.setMorningAnkiLockActive(context, false)
                 }
@@ -650,6 +653,7 @@ class FgMethodCallHandler(
                 val durationMs = durationMinutes.coerceIn(1, 240) * 60_000L
                 val endWall = System.currentTimeMillis() + durationMs
                 val endElapsed = SystemClock.elapsedRealtime() + durationMs
+                SharedPrefsHelper.clearOfflineEmergencyPause(context)
                 SharedPrefsHelper.setOfflineLearningLockout(context, endWall, endElapsed, allowlist)
                 // Auto-enable DND during Offline Learning to block distracting notifications
                 val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
@@ -658,6 +662,17 @@ class FgMethodCallHandler(
                 }
                 OfflineLearningExpiryReceiver.schedule(context)
                 trackerServiceConn.startAndBind()
+                val launcherIntent = BlackoutLauncherActivity.createIntent(
+                    context,
+                    BlackoutLauncherActivity.MODE_OFFLINE
+                )
+                val target = activity
+                if (target != null) {
+                    runCatching { target.startActivity(launcherIntent) }
+                        .onFailure { AppUtils.launchActivitySafely(context, launcherIntent) }
+                } else {
+                    AppUtils.launchActivitySafely(context, launcherIntent)
+                }
                 result.success(mapOf("endWallMs" to endWall, "endElapsedMs" to endElapsed))
             }
 
@@ -802,6 +817,28 @@ class FgMethodCallHandler(
                 SharedPrefsHelper.getSetDailyTodosJson(context, json)
                 DailyTodoWidgetProvider.refreshAll(context)
                 result.success(true)
+            }
+
+            "openBlackoutLauncher" -> {
+                val mode = call.argument<String>("mode") ?: BlackoutLauncherActivity.MODE_OFFLINE
+                val requestPin = call.argument<Boolean>("requestPin") ?: false
+                val intent = BlackoutLauncherActivity.createIntent(context, mode, requestPin)
+                val target = activity
+                if (target != null) {
+                    runCatching {
+                        target.startActivity(intent)
+                        result.success(true)
+                    }.getOrElse {
+                        result.success(AppUtils.launchActivitySafely(context, intent))
+                    }
+                } else {
+                    result.success(AppUtils.launchActivitySafely(context, intent))
+                }
+            }
+
+            "isDeviceOwnerApp" -> {
+                val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
+                result.success(dpm.isDeviceOwnerApp(context.packageName))
             }
 
             else -> result.notImplemented()

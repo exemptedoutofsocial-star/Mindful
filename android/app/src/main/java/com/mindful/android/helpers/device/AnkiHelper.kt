@@ -178,22 +178,36 @@ object AnkiHelper {
     }
 
     /**
-     * Opens AnkiDroid (directly to the reviewer/deck picker when supported).
+     * Opens AnkiDroid reliably from both Activities and background overlay Services.
      */
     fun openAnkiDeck(context: Context, deckId: Long = -1L): Boolean {
+        if (!isAnkiInstalled(context)) {
+            Log.w(TAG, "openAnkiDeck: AnkiDroid is not installed")
+            return false
+        }
         return try {
-            val deckIntent = if (deckId > 0) {
-                Intent(Intent.ACTION_VIEW).apply {
-                    setPackage(AppConstants.ANKIDROID_PACKAGE)
-                    putExtra("deckId", deckId)
-                }.takeIf { it.resolveActivity(context.packageManager) != null }
-            } else null
-            val intent = deckIntent ?: context.packageManager.getLaunchIntentForPackage(AppConstants.ANKIDROID_PACKAGE)
-                ?: return false
-
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
+            val launchIntent = context.packageManager
+                .getLaunchIntentForPackage(AppConstants.ANKIDROID_PACKAGE)
+                ?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    )
+                    if (deckId > 0) {
+                        putExtra("deckId", deckId)
+                    }
+                }
+            if (launchIntent != null && com.mindful.android.utils.AppUtils.launchActivitySafely(context, launchIntent)) {
+                return true
+            }
+            val fallback = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                setPackage(AppConstants.ANKIDROID_PACKAGE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val resolved = fallback.resolveActivity(context.packageManager) ?: return false
+            fallback.component = resolved
+            com.mindful.android.utils.AppUtils.launchActivitySafely(context, fallback)
         } catch (e: Exception) {
             Log.e(TAG, "openAnkiDeck: Failed to launch AnkiDroid", e)
             false

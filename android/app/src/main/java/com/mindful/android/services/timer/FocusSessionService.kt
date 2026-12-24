@@ -117,6 +117,12 @@ class FocusSessionService : Service() {
 
             session = focusSession
             isPomodoroSession = linkedPomodoro
+            SharedPrefsHelper.setFocusSessionMeta(
+                this,
+                active = true,
+                startWallMs = focusSession.startTimeMsEpoch,
+                durationSecs = focusSession.durationSecs,
+            )
             if (isPomodoroSession) {
                 SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, focusSession.toJson())
             }
@@ -133,6 +139,7 @@ class FocusSessionService : Service() {
             MindfulAccessibilityService.isFocusWorkPhaseActive = !lastBreakState
             mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->
                 val current = session ?: return@setOnConnectedCallback
+                service.getRestrictionManager.setFocusSessionActive(true)
                 service.getRestrictionManager.setFocusOnBreak(lastBreakState)
                 service.getRestrictionManager.updateFocusedApps(
                     current.distractingApps
@@ -276,12 +283,14 @@ class FocusSessionService : Service() {
 
     private fun releaseSessionRestrictions() {
         if (isPomodoroSession) SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, "")
+        SharedPrefsHelper.setFocusSessionMeta(this, active = false)
         // Also release a persisted claim after process death, even if no session was restored.
         NotificationHelper.toggleDnd(this, DndWakeLock.FOCUS_MODE, false)
         session = null
         isPomodoroSession = false
         MindfulAccessibilityService.isFocusWorkPhaseActive = false
         mTrackerServiceConn.service?.let { tracker ->
+            tracker.getRestrictionManager.setFocusSessionActive(false)
             tracker.getRestrictionManager.setFocusOnBreak(false)
             tracker.getRestrictionManager.updateFocusedApps(null)
             tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()

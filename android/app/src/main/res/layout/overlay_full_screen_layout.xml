@@ -359,6 +359,20 @@
                         </GridLayout>
                     </LinearLayout>
 
+                    <!-- YouTube Study Mode button (shown when YouTube limit is hit) -->
+                    <Button
+                        android:id="@+id/overlay_sheet_btn_study_mode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/shape_rounded_md"
+                        android:backgroundTint="@color/primaryContainer"
+                        android:text="Enable YouTube Study Mode"
+                        android:textAllCaps="false"
+                        android:textColor="@color/textPrimary"
+                        android:visibility="gone"
+                        tools:ignore="HardcodedText" />
+
                     <!-- Close app button -->
                     <Button
                         android:id="@+id/overlay_sheet_btn_close_app"

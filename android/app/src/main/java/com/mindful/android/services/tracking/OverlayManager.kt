@@ -34,7 +34,9 @@ import com.mindful.android.enums.RestrictionType
 
 class OverlayManager(
     private val context: Context,
-    private val onNavigateToMindful: () -> Unit,
+    private val onNavigateToTarget: (targetPackage: String) -> Unit,
+    private val onRefreshYoutubeStudy: (() -> Unit)? = null,
+    private val onOpenOfflineLauncher: (() -> Boolean)? = null,
 ) {
     private data class ActiveOverlay(val view: View, val packageName: String, val type: RestrictionType) {
         val isStrict get() = type == RestrictionType.OFFLINE_LEARNING || type == RestrictionType.MORNING_ANKI
@@ -98,7 +100,8 @@ class OverlayManager(
         onMain {
             if (disposed || isShowingFor(packageName, restrictionState.type)) return@onMain
             if (restrictionState.type == RestrictionType.OFFLINE_LEARNING &&
-                SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L
+                (SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L ||
+                    SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(context) > 0L)
             ) return@onMain
             if (restrictionState.type == RestrictionType.MORNING_ANKI &&
                 !SharedPrefsHelper.isMorningAnkiLockActive(context)
@@ -125,7 +128,9 @@ class OverlayManager(
                     dismissOverlay = {
                         if (activeOverlay?.view === sheetOverlay) detachOverlay()
                     },
-                    onNavigateToMindful = onNavigateToMindful,
+                    onNavigateToTarget = onNavigateToTarget,
+                    onRefreshYoutubeStudy = onRefreshYoutubeStudy,
+                    onOpenOfflineLauncher = onOpenOfflineLauncher,
                     addReminderDelay = addReminderWithDelay,
                 ).apply {
                     // Full screen edge to edge sticky immersive view

@@ -38,11 +38,33 @@ object ImpSystemAppsHelper {
      * @param packageManager The package manager used for resolving the default launcher.
      * @return The package name of the default launcher app or null if not found.
      */
-    private fun getDefaultLauncherPackageName(packageManager: PackageManager): String? =
+    fun getDefaultLauncherPackageName(packageManager: PackageManager): String? =
         packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             PackageManager.MATCH_DEFAULT_ONLY
         )?.activityInfo?.packageName
+
+    /**
+     * Returns all installed HOME launcher package names (excluding [excludePackage] and Settings).
+     */
+    fun getHomeLauncherPackages(
+        packageManager: PackageManager,
+        excludePackage: String,
+    ): Set<String> {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val packages = HashSet<String>()
+        runCatching {
+            packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+                ?.let { packages.add(it) }
+            packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_ALL)
+                .forEach { packages.add(it.activityInfo.packageName) }
+        }
+        packages.remove(excludePackage)
+        packages.remove("com.android.settings")
+        packages.remove("android")
+        return packages
+    }
 
     /**
      * Gets the package name of the default dialer app.

@@ -561,4 +561,17 @@ class MethodChannelService {
         {'isOn': isOn, 'windowStartTod': windowStartTod},
       ) ??
       false;
+
+  Future<bool> openBlackoutLauncher({
+    String mode = 'offline',
+    bool requestPin = false,
+  }) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'openBlackoutLauncher',
+        {'mode': mode, 'requestPin': requestPin},
+      ) ??
+      false;
+
+  Future<bool> isDeviceOwnerApp() async =>
+      await _methodChannel.invokeMethod<bool>('isDeviceOwnerApp') ?? false;
 }
