@@ -104,7 +104,7 @@ class TabDashboard extends ConsumerWidget {
                 leadingIcon: FluentIcons.book_open_20_regular,
                 titleText: "Study Hub (Pro)",
                 subtitleText:
-                    "Pomodoro, Offline Lockout, YouTube/Chrome/IG Study, Anki & To-Do.",
+                    "Pomodoro, Offline Lockout, YouTube/Chrome/IG Study, Anki & Statistics.",
                 color: Theme.of(context).colorScheme.primaryContainer,
                 trailing: const Icon(FluentIcons.chevron_right_20_regular),
                 onPressed: () => Navigator.of(context)
@@ -224,8 +224,8 @@ class TabDashboard extends ConsumerWidget {
         DefaultListTile(
           position: ItemPosition.mid,
           leadingIcon: FluentIcons.reading_list_20_regular,
-          titleText: "Tasks and todos",
-          subtitleText: "Plan your day and start focus straight from tasks.",
+          titleText: "Statistics & To-Do",
+          subtitleText: "Heatmap, XP, streak, Brain Dump, Calm Toolkit & daily tasks.",
           trailing: const Icon(FluentIcons.chevron_right_20_regular),
           onPressed: () => Navigator.of(context)
               .pushNamed(AppRoutes.studyPath, arguments: {"tab": 4}),

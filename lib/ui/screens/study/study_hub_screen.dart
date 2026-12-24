@@ -91,9 +91,9 @@ class StudyHubScreen extends ConsumerWidget {
           sliverBody: const _MorningAnkiTab(),
         ),
         NavbarItem(
-          icon: FluentIcons.checkbox_checked_20_regular,
-          filledIcon: FluentIcons.checkbox_checked_20_filled,
-          titleText: "To-Do",
+          icon: FluentIcons.data_pie_24_regular,
+          filledIcon: FluentIcons.data_pie_24_filled,
+          titleText: "Statistics",
           sliverBody: const _DailyTodoTab(),
         ),
       ],
@@ -1790,59 +1790,55 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
-        const SliverPadding(
+        const Padding(
           padding: EdgeInsets.only(top: 8, bottom: 10),
-          sliver: SliverToBoxAdapter(child: StudyProgressBannerCard()),
-        ),
-        const SliverPadding(
+          child: StudyProgressBannerCard(),
+        ).sliver,
+        const Padding(
           padding: EdgeInsets.only(bottom: 10),
-          sliver: SliverToBoxAdapter(child: SubjectFocusSummaryCard()),
-        ),
-        SliverToBoxAdapter(
+          child: SubjectFocusSummaryCard(),
+        ).sliver,
+        Row(
+          children: [
+            const Expanded(child: ContentSectionHeader(title: "Daily To-Do")),
+            FilterChip(
+              label: Text(
+                cfg.topThreeTodosOnly ? "Top 3 only" : "Showing all",
+                style: const TextStyle(fontSize: 11),
+              ),
+              selected: cfg.topThreeTodosOnly,
+              visualDensity: VisualDensity.compact,
+              onSelected: (v) =>
+                  cfgNotifier.update(cfg.copyWith(topThreeTodosOnly: v)),
+            ),
+          ],
+        ).sliver,
+        // Pinned input + Add button always visible above the keyboard
+        Padding(
+          padding: EdgeInsets.only(bottom: 8 + (bottomInset > 0 ? 8 : 0)),
           child: Row(
             children: [
-              const Expanded(child: ContentSectionHeader(title: "Daily To-Do")),
-              FilterChip(
-                label: Text(
-                  cfg.topThreeTodosOnly ? "Top 3 only" : "Showing all",
-                  style: const TextStyle(fontSize: 11),
+              Expanded(
+                child: TextField(
+                  controller: _taskController,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _addTask(),
+                  decoration: const InputDecoration(
+                    hintText: "Add one gentle task...",
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
                 ),
-                selected: cfg.topThreeTodosOnly,
-                visualDensity: VisualDensity.compact,
-                onSelected: (v) =>
-                    cfgNotifier.update(cfg.copyWith(topThreeTodosOnly: v)),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                icon: const Icon(FluentIcons.add_20_filled),
+                label: const Text("Add"),
+                onPressed: _addTask,
               ),
             ],
           ),
-        ),
-        // Pinned input + Add button always visible above the keyboard
-        SliverPadding(
-          padding: EdgeInsets.only(bottom: 8 + (bottomInset > 0 ? 8 : 0)),
-          sliver: SliverToBoxAdapter(
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _taskController,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => _addTask(),
-                    decoration: const InputDecoration(
-                      hintText: "Add one gentle task...",
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  icon: const Icon(FluentIcons.add_20_filled),
-                  label: const Text("Add"),
-                  onPressed: _addTask,
-                ),
-              ],
-            ),
-          ),
-        ),
+        ).sliver,
         if (displayedTodos.isEmpty)
           Padding(
             padding: const EdgeInsets.all(20),
@@ -1932,39 +1928,35 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
             ),
           ),
         if (hiddenCount > 0)
-          SliverToBoxAdapter(
-            child: Align(
-              alignment: Alignment.center,
-              child: TextButton(
-                onPressed: () =>
-                    cfgNotifier.update(cfg.copyWith(topThreeTodosOnly: false)),
-                child: Text("Show $hiddenCount more task${hiddenCount == 1 ? '' : 's'}"),
-              ),
+          Align(
+            alignment: Alignment.center,
+            child: TextButton(
+              onPressed: () =>
+                  cfgNotifier.update(cfg.copyWith(topThreeTodosOnly: false)),
+              child: Text("Show $hiddenCount more task${hiddenCount == 1 ? '' : 's'}"),
             ),
-          ),
-        SliverPadding(
+          ).sliver,
+        Padding(
           padding: const EdgeInsets.only(top: 12),
-          sliver: SliverToBoxAdapter(
-            child: GentleSupportToolkitCard(topPendingTaskTitle: topPending),
-          ),
-        ),
-        const SliverPadding(
+          child: GentleSupportToolkitCard(topPendingTaskTitle: topPending),
+        ).sliver,
+        const Padding(
           padding: EdgeInsets.only(top: 12),
-          sliver: SliverToBoxAdapter(child: MessageDelayVaultCard()),
-        ),
-        const SliverPadding(
+          child: MessageDelayVaultCard(),
+        ).sliver,
+        const Padding(
           padding: EdgeInsets.only(top: 12),
-          sliver: SliverToBoxAdapter(child: TodoDailyHeatmapCard()),
-        ),
-        const SliverPadding(
+          child: TodoDailyHeatmapCard(),
+        ).sliver,
+        const Padding(
           padding: EdgeInsets.only(top: 12),
-          sliver: SliverToBoxAdapter(child: BrainDumpInboxCard()),
-        ),
-        const SliverPadding(
+          child: BrainDumpInboxCard(),
+        ).sliver,
+        const Padding(
           padding: EdgeInsets.only(top: 12),
-          sliver: SliverToBoxAdapter(child: StudyRewardsShelfCard()),
-        ),
-        SliverPadding(padding: EdgeInsets.only(bottom: bottomInset + 24)),
+          child: StudyRewardsShelfCard(),
+        ).sliver,
+        SizedBox(height: bottomInset + 108).sliver,
       ],
     );
   }
