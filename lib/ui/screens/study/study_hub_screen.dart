@@ -673,8 +673,11 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                     ));
                   }
                   if (!context.mounted) return;
-                  if (saved) _ytController.clear();
-                  else context.showSnackAlert("The allowlist change could not be saved.");
+                  if (saved) {
+                    _ytController.clear();
+                  } else {
+                    context.showSnackAlert("The allowlist change could not be saved.");
+                  }
                 },
                 child: const Text("Add"),
               ),
@@ -776,8 +779,11 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                     chromeAllowedSites: [...latest.chromeAllowedSites.where((site) => site != host), host],
                   ));
                   if (!context.mounted) return;
-                  if (saved) _chromeController.clear();
-                  else context.showSnackAlert("The allowlist change could not be saved.");
+                  if (saved) {
+                    _chromeController.clear();
+                  } else {
+                    context.showSnackAlert("The allowlist change could not be saved.");
+                  }
                 },
                 child: const Text("Add"),
               ),
@@ -1056,10 +1062,12 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab>
       });
     } catch (error) {
       debugPrint('Anki status check failed: $error');
-      if (mounted) setState(() {
-        _error = 'Could not verify AnkiDroid. Check database access and refresh.';
-        _dueCount = -1;
-      });
+      if (mounted) {
+        setState(() {
+          _error = 'Could not verify AnkiDroid. Check database access and refresh.';
+          _dueCount = -1;
+        });
+      }
     } finally {
       _checking = false;
     }
