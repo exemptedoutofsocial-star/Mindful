@@ -2,7 +2,7 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/floating_dump_panel_root"
-    android:layout_width="290dp"
+    android:layout_width="300dp"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_floating_glass_panel"
     android:elevation="12dp"
@@ -27,13 +27,64 @@
         android:textSize="11sp"
         tools:ignore="HardcodedText" />
 
+    <!-- Tag Selector: Idea / Mistake / Kanji -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/floating_dump_tag_idea"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_blackout_pill"
+            android:gravity="center"
+            android:paddingVertical="5dp"
+            android:text="Idea"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:id="@+id/floating_dump_tag_mistake"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="2dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_blackout_dock"
+            android:gravity="center"
+            android:paddingVertical="5dp"
+            android:text="Mistake"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp"
+            tools:ignore="HardcodedText" />
+
+        <TextView
+            android:id="@+id/floating_dump_tag_kanji"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_blackout_dock"
+            android:gravity="center"
+            android:paddingVertical="5dp"
+            android:text="Kanji"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp"
+            tools:ignore="HardcodedText" />
+    </LinearLayout>
+
     <EditText
         android:id="@+id/floating_dump_input"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="8dp"
         android:background="@drawable/bg_blackout_dock"
-        android:hint="What popped into your mind?"
+        android:hint="Thought, mistake, or kanji..."
         android:imeOptions="actionDone"
         android:inputType="textCapSentences|textMultiLine"
         android:maxLines="3"

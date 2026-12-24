@@ -45,6 +45,18 @@ data class StudyConfig(
     val floatingTimerEnabled: Boolean = true,
     val floatingBrainDumpEnabled: Boolean = true,
 
+    // ADHD-I / OCD / Anxious Attachment supports (no background music; user uses Spotify)
+    val transitionWarningsEnabled: Boolean = true,
+    val antiDriftPulseEnabled: Boolean = true,
+    val antiDriftPulseMins: Int = 15,
+    val ifThenCue: String = "",
+    val settingsEditCooldownEnabled: Boolean = false,
+    val settingsEditMaxPerDay: Int = 2,
+    val chatReopenCooldownEnabled: Boolean = false,
+    val chatReopenCooldownMins: Int = 10,
+    val topThreeTodosOnly: Boolean = true,
+    val activeSubjectTag: String = "Class 11",
+
     // Morning Planner & Mandatory Anki
     val morningPlannerEnabled: Boolean = false,
     val morningPlannerTod: Int = 7 * 60, // 7:00 AM
@@ -93,6 +105,8 @@ data class StudyConfig(
             (previous.focusBlackoutLauncherEnabled && !focusBlackoutLauncherEnabled) ||
             (previous.blockPowerMenuDuringFocus && !blockPowerMenuDuringFocus) ||
             (previous.autostartOnBoot && !autostartOnBoot) ||
+            (previous.chatReopenCooldownEnabled && (!chatReopenCooldownEnabled ||
+                chatReopenCooldownMins < previous.chatReopenCooldownMins)) ||
             (previous.morningPlannerEnabled && (!morningPlannerEnabled ||
                 morningPlannerTod != previous.morningPlannerTod)) ||
             (previous.morningAnkiMandatory && (!morningAnkiMandatory ||
@@ -221,6 +235,16 @@ data class StudyConfig(
                     autostartOnBoot = obj.optBoolean("autostartOnBoot", true),
                     floatingTimerEnabled = obj.optBoolean("floatingTimerEnabled", true),
                     floatingBrainDumpEnabled = obj.optBoolean("floatingBrainDumpEnabled", true),
+                    transitionWarningsEnabled = obj.optBoolean("transitionWarningsEnabled", true),
+                    antiDriftPulseEnabled = obj.optBoolean("antiDriftPulseEnabled", true),
+                    antiDriftPulseMins = obj.optInt("antiDriftPulseMins", 15).coerceIn(10, 45),
+                    ifThenCue = obj.optString("ifThenCue", ""),
+                    settingsEditCooldownEnabled = obj.optBoolean("settingsEditCooldownEnabled", false),
+                    settingsEditMaxPerDay = obj.optInt("settingsEditMaxPerDay", 2).coerceIn(1, 5),
+                    chatReopenCooldownEnabled = obj.optBoolean("chatReopenCooldownEnabled", false),
+                    chatReopenCooldownMins = obj.optInt("chatReopenCooldownMins", 10).coerceIn(2, 30),
+                    topThreeTodosOnly = obj.optBoolean("topThreeTodosOnly", true),
+                    activeSubjectTag = obj.optString("activeSubjectTag", "Class 11").ifBlank { "Class 11" },
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
                     morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60).coerceIn(0, 1439),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),

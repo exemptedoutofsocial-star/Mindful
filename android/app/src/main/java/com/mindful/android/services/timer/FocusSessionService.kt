@@ -49,6 +49,22 @@ class FocusSessionService : Service() {
     private val abandonUnboundStart = Runnable { if (session == null) stopSelf() }
     @Volatile private var isPomodoroSession = false
     @Volatile private var lastBreakState = false
+    private var warnedFiveMin = false
+    private var warnedOneMin = false
+    private var lastDriftPulseElapsedMins = 0
+    @Volatile private var cachedStudyConfig = com.mindful.android.models.StudyConfig()
+
+    private fun notifyAccessibilityFloatingTools() {
+        runCatching {
+            val svc = MindfulAccessibilityService::class.java
+            if (com.mindful.android.utils.Utils.isServiceRunning(this, svc)) {
+                startService(
+                    Intent(applicationContext, svc)
+                        .setAction(MindfulAccessibilityService.ACTION_SYNC_FLOATING_TOOLS)
+                )
+            }
+        }
+    }
 
     override fun onCreate() {
         mTrackerServiceConn = SafeServiceConnection(
@@ -118,6 +134,10 @@ class FocusSessionService : Service() {
             val studyCfg = com.mindful.android.models.StudyConfig.fromJson(
                 SharedPrefsHelper.getSetStudyConfigJson(this, null)
             )
+            cachedStudyConfig = studyCfg
+            warnedFiveMin = false
+            warnedOneMin = false
+            lastDriftPulseElapsedMins = 0
             if (focusSession.distractingApps.isEmpty() && !linkedPomodoro && !studyCfg.focusBlackoutLauncherEnabled) {
                 stopSelf()
                 return
@@ -146,6 +166,7 @@ class FocusSessionService : Service() {
 
             /// Start and bind tracking service
             MindfulAccessibilityService.isFocusWorkPhaseActive = !lastBreakState
+            notifyAccessibilityFloatingTools()
             mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->
                 val current = session ?: return@setOnConnectedCallback
                 service.getRestrictionManager.setFocusSessionActive(true)
@@ -216,6 +237,47 @@ class FocusSessionService : Service() {
                     val onBreak = current?.phase == "breakTime"
                     if (onBreak != lastBreakState) {
                         ThreadUtils.runOnMainThread { setPomodoroBreak(onBreak) }
+                    }
+                }
+                val cfg = cachedStudyConfig
+                // Gentle ADHD-I Transition Warnings (5m and 1m before end)
+                if (isFiniteSession && cfg.transitionWarningsEnabled && !lastBreakState) {
+                    if (remainingTime in 296..300 && !warnedFiveMin) {
+                        warnedFiveMin = true
+                        ThreadUtils.runOnMainThread {
+                            com.mindful.android.utils.Utils.vibrateDevice(this, 35L)
+                            android.widget.Toast.makeText(
+                                this,
+                                "Gentle heads-up: 5 minutes left in this focus block.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } else if (remainingTime in 56..60 && !warnedOneMin) {
+                        warnedOneMin = true
+                        ThreadUtils.runOnMainThread {
+                            com.mindful.android.utils.Utils.vibrateDevice(this, 35L)
+                            android.widget.Toast.makeText(
+                                this,
+                                "1 minute left — wrap up smoothly and save your place.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+                // Optional Anti-Drift Pulse to gently notice daydream drift
+                if (cfg.antiDriftPulseEnabled && !lastBreakState) {
+                    val elapsedMins = ((System.currentTimeMillis() - session.startTimeMsEpoch) / 60_000L).toInt()
+                    val interval = cfg.antiDriftPulseMins.coerceIn(10, 45)
+                    if (elapsedMins >= interval && elapsedMins - lastDriftPulseElapsedMins >= interval) {
+                        lastDriftPulseElapsedMins = elapsedMins
+                        ThreadUtils.runOnMainThread {
+                            com.mindful.android.utils.Utils.vibrateDevice(this, 25L)
+                            android.widget.Toast.makeText(
+                                this,
+                                "Gentle check-in: still on your one step?",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
                 getString(
@@ -305,6 +367,7 @@ class FocusSessionService : Service() {
         session = null
         isPomodoroSession = false
         MindfulAccessibilityService.isFocusWorkPhaseActive = false
+        notifyAccessibilityFloatingTools()
         mTrackerServiceConn.service?.let { tracker ->
             tracker.getRestrictionManager.setFocusSessionActive(false)
             tracker.getRestrictionManager.setFocusOnBreak(false)

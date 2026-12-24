@@ -195,5 +195,59 @@ void main() {
     expect(progress.xpIntoLevel, 50);
     expect(progress.todoHeatmap, {'2026-12-24': 4});
     expect(progress.brainDumpItems.single.text, 'Check exam timetable');
+    expect(progress.brainDumpItems.single.tag, 'Idea');
+  });
+
+  test('transition warnings, anti-drift, reopen cooldown, tagged dumps, delay vault & subject tags round-trip', () {
+    const defaults = StudyConfig();
+    expect(defaults.transitionWarningsEnabled, isTrue);
+    expect(defaults.antiDriftPulseEnabled, isTrue);
+    expect(defaults.antiDriftPulseMins, 15);
+    expect(defaults.chatReopenCooldownEnabled, isFalse);
+    expect(defaults.chatReopenCooldownMins, 10);
+    expect(defaults.topThreeTodosOnly, isTrue);
+    expect(defaults.activeSubjectTag, 'Class 11');
+
+    final updatedCfg = defaults.copyWith(
+      antiDriftPulseMins: 20,
+      ifThenCue: 'After Anki -> Maths Ch 1',
+      chatReopenCooldownEnabled: true,
+      chatReopenCooldownMins: 12,
+      settingsEditCooldownEnabled: true,
+      settingsEditMaxPerDay: 2,
+      activeSubjectTag: 'JLPT N4',
+    );
+    final restoredCfg = StudyConfig.fromJsonString(jsonEncode(updatedCfg.toJson()));
+    expect(restoredCfg.antiDriftPulseMins, 20);
+    expect(restoredCfg.ifThenCue, 'After Anki -> Maths Ch 1');
+    expect(restoredCfg.chatReopenCooldownEnabled, isTrue);
+    expect(restoredCfg.chatReopenCooldownMins, 12);
+    expect(restoredCfg.settingsEditCooldownEnabled, isTrue);
+    expect(restoredCfg.activeSubjectTag, 'JLPT N4');
+
+    final vault = DelayVaultItem(
+      id: 'v1',
+      draftText: 'Wait before texting',
+      createdAtMs: 1000,
+      unlockAtMs: 901000,
+    );
+    expect(vault.isUnlockedAt(1000), isFalse);
+    expect(vault.isUnlockedAt(901000), isTrue);
+    expect(vault.remainingSecondsAt(841000), 60);
+
+    final prog = StudyProgress.fromJsonString(jsonEncode(StudyProgress(
+      brainDumpItems: [
+        const BrainDumpItem(id: 'k1', text: '読む (よむ)', tag: 'Kanji', createdAtMs: 1),
+      ],
+      subjectFocusMinutes: const {'Class 11': 50, 'JLPT N4': 25},
+      delayVaultItems: [vault],
+      settingsEditsDateKey: '2026-12-24',
+      settingsEditsCount: 2,
+    ).toJson()));
+    expect(prog.brainDumpItems.single.tag, 'Kanji');
+    expect(prog.subjectFocusMinutes['JLPT N4'], 25);
+    expect(prog.delayVaultItems.single.draftText, 'Wait before texting');
+    expect(prog.settingsEditsToday('2026-12-24'), 2);
+    expect(prog.settingsEditsToday('2026-12-25'), 0);
   });
 }

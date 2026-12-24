@@ -117,6 +117,8 @@ class StudyContentManager(
     private var lastYoutubeRetryMs = -500L
     private var lastInstagramRetryMs = -500L
     private var lastHomeRedirectMs = -2000L
+    private var lastYoutubeScanElapsed = -1000L
+    private var lastInstagramScanElapsed = -1000L
 
     // Cache the most recently verified approved video so rotating to fullscreen
     // (where YouTube hides the metadata/subscribe row) keeps playing smoothly.
@@ -430,6 +432,9 @@ class StudyContentManager(
         packageName: String,
     ) {
         if (!studyConfig.youtubeStudyEnabled) return
+        val scanNow = android.os.SystemClock.elapsedRealtime()
+        if (scanNow - lastYoutubeScanElapsed < 350L) return
+        lastYoutubeScanElapsed = scanNow
 
         // Never interfere with Shorts blocking (Shorts has its own reel player & rule)
         if (hasVisibleViewId(node, packageName, "reel_player_underlay")) {
@@ -546,6 +551,9 @@ class StudyContentManager(
             variantSupportStatus[packageName] = "unsupported_variant"
             return
         }
+        val scanNow = android.os.SystemClock.elapsedRealtime()
+        if (scanNow - lastInstagramScanElapsed < 350L) return
+        lastInstagramScanElapsed = scanNow
 
         fun visible(id: String): Boolean = node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
             .any { it.isVisibleToUser }

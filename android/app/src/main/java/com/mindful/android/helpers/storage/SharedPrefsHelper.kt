@@ -670,9 +670,14 @@ object SharedPrefsHelper {
     }
 
     @Synchronized
-    fun appendBrainDumpItemAndAwardXp(context: Context, rawText: String): Boolean {
+    fun appendBrainDumpItemAndAwardXp(
+        context: Context,
+        rawText: String,
+        tag: String = "Idea",
+    ): Boolean {
         val text = rawText.trim()
         if (text.isEmpty()) return false
+        val safeTag = if (tag in setOf("Idea", "Mistake", "Kanji")) tag else "Idea"
         checkAndInitializeListenablePrefs(context)
         return runCatching {
             val existing = mListenablePrefs!!.getString(PREF_KEY_STUDY_PROGRESS, "{}") ?: "{}"
@@ -681,6 +686,7 @@ object SharedPrefsHelper {
             val item = JSONObject().apply {
                 put("id", "${System.currentTimeMillis()}_${(100..999).random()}")
                 put("text", text)
+                put("tag", safeTag)
                 put("createdAtMs", System.currentTimeMillis())
                 put("archived", false)
             }

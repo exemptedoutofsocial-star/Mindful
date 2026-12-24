@@ -175,13 +175,13 @@ class OverlayManager(
                     quote.alpha = 0f
                     sheet.translationY = SLIDE_UP_START_Y
 
-                    // Animate
-                    bg.animate().alpha(1f).setDuration(400).start()
-                    quote.animate().alpha(1f).setDuration(400).start()
+                    // Snappy low-overhead entrance animation for fast blocking feel
+                    bg.animate().alpha(1f).setDuration(160).start()
+                    quote.animate().alpha(1f).setDuration(160).start()
                     sheet.animate()
                         .translationY(0f)
-                        .setInterpolator(OvershootInterpolator(1.5f))
-                        .setDuration(500)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                        .setDuration(200)
                         .start()
                 }
             }.getOrElse {

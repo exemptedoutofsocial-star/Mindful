@@ -2,6 +2,7 @@ package com.mindful.android.services.accessibility
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -27,10 +28,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Manages optional draggable Accessibility-overlay bubbles during Focus / Offline modes:
- * 1. Small floating timer pill — tapping opens the active Focus screen or Blackout Launcher.
- * 2. Quick brain dump bubble — tapping opens a compact capture panel that saves directly
- *    into Study Progress (+5 XP) without leaving the current study app.
+ * Manages optional draggable Accessibility-overlay bubbles during Focus / Offline modes.
+ * Zero idle CPU: the 1-second timer tick stops completely whenever no Focus/Offline
+ * session is running (or when the timer bubble is disabled/hidden).
  */
 class FocusFloatingToolsManager(private val context: Context) {
     companion object {
@@ -50,30 +50,59 @@ class FocusFloatingToolsManager(private val context: Context) {
     private var dumpPanelView: View? = null
 
     @Volatile private var currentConfig: StudyConfig = StudyConfig()
+    @Volatile private var cachedPomodoro: PomodoroState? = null
     @Volatile private var disposed = false
+    private var tickerScheduled = false
 
     private val ticker = object : Runnable {
         override fun run() {
+            tickerScheduled = false
             if (disposed) return
-            syncOverlays()
-            mainHandler.postDelayed(this, 1000L)
+            val keepTicking = syncOverlays()
+            if (keepTicking) {
+                tickerScheduled = true
+                mainHandler.postDelayed(this, 1000L)
+            }
         }
     }
 
     fun start(config: StudyConfig) {
         currentConfig = config
-        mainHandler.removeCallbacks(ticker)
-        mainHandler.post(ticker)
+        refreshPomodoroCache()
+        scheduleSync()
     }
 
     fun updateConfig(config: StudyConfig) {
         currentConfig = config
-        mainHandler.post { syncOverlays() }
+        scheduleSync()
+    }
+
+    fun notifyStateChanged() {
+        refreshPomodoroCache()
+        scheduleSync()
+    }
+
+    private fun refreshPomodoroCache() {
+        cachedPomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
+    }
+
+    private fun scheduleSync() {
+        mainHandler.post {
+            if (disposed) return@post
+            mainHandler.removeCallbacks(ticker)
+            tickerScheduled = false
+            val keepTicking = syncOverlays()
+            if (keepTicking && !tickerScheduled) {
+                tickerScheduled = true
+                mainHandler.postDelayed(ticker, 1000L)
+            }
+        }
     }
 
     fun dispose() {
         disposed = true
         mainHandler.removeCallbacksAndMessages(null)
+        tickerScheduled = false
         mainHandler.post {
             removeViewSafe(timerView)
             timerView = null
@@ -85,8 +114,9 @@ class FocusFloatingToolsManager(private val context: Context) {
         }
     }
 
-    private fun syncOverlays() {
-        if (disposed) return
+    /** Returns true only when an active timer bubble needs 1-second updates. */
+    private fun syncOverlays(): Boolean {
+        if (disposed) return false
         val cfg = currentConfig
         val offlineActive = SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L &&
             SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(context) <= 0L
@@ -94,7 +124,8 @@ class FocusFloatingToolsManager(private val context: Context) {
         val hideForBlackout = BlackoutLauncherActivity.isForeground
         val shouldShowAny = (offlineActive || focusActive) && !hideForBlackout
 
-        if (shouldShowAny && cfg.floatingTimerEnabled) {
+        val showingTimer = shouldShowAny && cfg.floatingTimerEnabled
+        if (showingTimer) {
             ensureTimerBubble()
             updateTimerText(offlineActive)
         } else {
@@ -111,6 +142,9 @@ class FocusFloatingToolsManager(private val context: Context) {
             dumpBubbleParams = null
             closeDumpPanel()
         }
+
+        // Only keep the 1s tick alive while a session is active AND timer is shown
+        return showingTimer
     }
 
     private fun makeOverlayParams(x: Int, y: Int, focusable: Boolean = false): WindowManager.LayoutParams {
@@ -187,8 +221,7 @@ class FocusFloatingToolsManager(private val context: Context) {
         val displaySecs: Long = if (offlineActive) {
             (SharedPrefsHelper.getOfflineLearningRemainingMs(context) + 999L) / 1000L
         } else {
-            val pomo = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
-                ?.reconcile(System.currentTimeMillis())
+            val pomo = cachedPomodoro?.reconcile(System.currentTimeMillis())
             if (pomo != null && pomo.isRunning && pomo.phaseEndEpochMs > 0L) {
                 ((pomo.phaseEndEpochMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
             } else {
@@ -232,6 +265,25 @@ class FocusFloatingToolsManager(private val context: Context) {
             val input = view.findViewById<EditText>(R.id.floating_dump_input)
             val cancelBtn = view.findViewById<Button>(R.id.floating_dump_cancel_btn)
             val saveBtn = view.findViewById<Button>(R.id.floating_dump_save_btn)
+            val tagIdea = view.findViewById<TextView>(R.id.floating_dump_tag_idea)
+            val tagMistake = view.findViewById<TextView>(R.id.floating_dump_tag_mistake)
+            val tagKanji = view.findViewById<TextView>(R.id.floating_dump_tag_kanji)
+
+            var selectedTag = "Idea"
+            fun updateTagChips() {
+                val activeBg = R.drawable.bg_blackout_pill
+                val inactiveBg = R.drawable.bg_blackout_dock
+                val activeColor = Color.WHITE
+                val inactiveColor = Color.parseColor("#CBD5E1")
+                listOf("Idea" to tagIdea, "Mistake" to tagMistake, "Kanji" to tagKanji).forEach { (tag, chip) ->
+                    val active = tag == selectedTag
+                    chip.setBackgroundResource(if (active) activeBg else inactiveBg)
+                    chip.setTextColor(if (active) activeColor else inactiveColor)
+                }
+            }
+            tagIdea.setOnClickListener { selectedTag = "Idea"; updateTagChips() }
+            tagMistake.setOnClickListener { selectedTag = "Mistake"; updateTagChips() }
+            tagKanji.setOnClickListener { selectedTag = "Kanji"; updateTagChips() }
 
             cancelBtn.setOnClickListener { closeDumpPanel() }
             saveBtn.setOnClickListener {
@@ -240,12 +292,12 @@ class FocusFloatingToolsManager(private val context: Context) {
                     closeDumpPanel()
                     return@setOnClickListener
                 }
-                val saved = SharedPrefsHelper.appendBrainDumpItemAndAwardXp(context, text)
+                val saved = SharedPrefsHelper.appendBrainDumpItemAndAwardXp(context, text, selectedTag)
                 if (saved) {
                     DailyTodoWidgetProvider.refreshAll(context)
                     Toast.makeText(
                         context,
-                        "Saved to Brain Dump (+5 XP). Back gently when ready.",
+                        "Saved under $selectedTag (+5 XP). Back gently when ready.",
                         Toast.LENGTH_SHORT
                     ).show()
                 }

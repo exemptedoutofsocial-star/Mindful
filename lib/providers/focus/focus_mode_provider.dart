@@ -288,7 +288,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       state = state.removeActiveSession();
       if (isTheSessionSuccessful) {
         _incrementOrResetStreaks();
-        _awardFocusCompletionXp();
+        _awardFocusCompletionXp(validDuration ~/ 60);
         _sessionSuccessCallback?.call();
       }
     } finally {
@@ -296,13 +296,23 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
     }
   }
 
-  Future<void> _awardFocusCompletionXp() async {
+  Future<void> _awardFocusCompletionXp(int completedMinutes) async {
     try {
+      final cfgRaw = await MethodChannelService.instance.getStudyConfigJson();
+      final cfg = StudyConfig.fromJsonString(cfgRaw);
       final raw = await MethodChannelService.instance.getStudyProgressJson();
       final next = StudyProgress.fromJsonString(raw)
           .withCompassionateActivity(DateTime.now());
+      final subjectMap = Map<String, int>.from(next.subjectFocusMinutes);
+      if (completedMinutes > 0) {
+        final key = cfg.activeSubjectTag.isEmpty ? 'Class 11' : cfg.activeSubjectTag;
+        subjectMap[key] = (subjectMap[key] ?? 0) + completedMinutes;
+      }
       final updated = next
-          .copyWith(xpTotal: next.xpTotal + 25)
+          .copyWith(
+            xpTotal: next.xpTotal + 25,
+            subjectFocusMinutes: subjectMap,
+          )
           .withUnlockedRewards();
       await MethodChannelService.instance
           .saveStudyProgressJson(jsonEncode(updated.toJson()));

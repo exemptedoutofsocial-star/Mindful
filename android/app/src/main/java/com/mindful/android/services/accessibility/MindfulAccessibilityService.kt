@@ -63,6 +63,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             "com.mindful.android.action.tamperProtectionChanged"
         const val ACTION_SET_BOTTOM_SHIELD = "com.mindful.android.action.setBottomShield"
         const val EXTRA_SHOW_BOTTOM_SHIELD = "com.mindful.android.extra.showBottomShield"
+        const val ACTION_SYNC_FLOATING_TOOLS = "com.mindful.android.action.syncFloatingTools"
 
         // Updated by FocusSessionService so Chrome Study Allowlist only runs on active work phase
         @Volatile
@@ -101,6 +102,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private var bottomShieldView: android.view.View? = null
     private var blackoutShieldRequested: Boolean = false
     private lateinit var floatingToolsManager: FocusFloatingToolsManager
+    @Volatile private var cachedPomodoroState: com.mindful.android.models.PomodoroState? = null
+    @Volatile private var cachedHomeLaunchers: Set<String> = emptySet()
     private val metadataHandler = Handler(Looper.getMainLooper())
     private var retryPackage: String? = null
     private data class EventTarget(val packageName: String, val windowId: Int)
@@ -118,7 +121,10 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         if (target != null && !destroyed) enqueueEvent(target, null, null)
     }
     private val deviceAppsChangedReceiver: DeviceAppsChangedReceiver =
-        DeviceAppsChangedReceiver(onAppsChanged = { refreshServiceConfig() })
+        DeviceAppsChangedReceiver(onAppsChanged = {
+            com.mindful.android.helpers.device.ImpSystemAppsHelper.invalidateCache()
+            refreshServiceConfig()
+        })
 
     // Managers
     private lateinit var shortsPlatformManager: ShortsPlatformManager
@@ -194,6 +200,12 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 val show = intent.getBooleanExtra(EXTRA_SHOW_BOTTOM_SHIELD, false)
                 blackoutShieldRequested = show
                 syncBottomTouchShield()
+                if (::floatingToolsManager.isInitialized) floatingToolsManager.notifyStateChanged()
+            }
+
+            ACTION_SYNC_FLOATING_TOOLS -> {
+                if (::floatingToolsManager.isInitialized) floatingToolsManager.notifyStateChanged()
+                syncBottomTouchShield()
             }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -223,17 +235,22 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     (studyConfig.instagramDirectOnlyEnabled && eventPackageName in studyInstagramPackages) ||
                     (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive && eventPackageName in browserPackages)
                 if (!relevant) return
-                if (pendingContentPackage == null) metadataHandler.postDelayed(contentCheck, 150L)
+                // Coalesce noisy scroll/content events to 300ms to cut Helio G99 CPU usage significantly
+                if (pendingContentPackage == null) metadataHandler.postDelayed(contentCheck, 300L)
                 pendingContentPackage = eventPackageName
                 return
             }
             if (!desiredEvents.contains(event.eventType)) return
+            val isStateOrWindows = event.eventType == TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == TYPE_WINDOWS_CHANGED
             val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
-            if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, event.source)) {
-                return
-            }
-            if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
-                return
+            if (isStateOrWindows) {
+                if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, event.source)) {
+                    return
+                }
+                if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
+                    return
+                }
             }
             // Only Reddit needs the original node. Other study checks use a fresh root.
             val eventSource = if (eventPackageName == REDDIT_PACKAGE) event.source else null
@@ -350,16 +367,14 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         }
     }
 
+    private fun isOnPomodoroBreakFast(): Boolean =
+        SharedPrefsHelper.isFocusSessionActive(this) &&
+            cachedPomodoroState?.reconcile(System.currentTimeMillis())?.phase == "breakTime"
+
     private fun isAnyStrictFocusActive(): Boolean {
         val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
             SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
-        val onPomodoroBreak = if (SharedPrefsHelper.isFocusSessionActive(this)) {
-            com.mindful.android.models.PomodoroState
-                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
-                ?.reconcile(System.currentTimeMillis())
-                ?.phase == "breakTime"
-        } else false
-        val focusEnforcing = SharedPrefsHelper.isFocusSessionActive(this) && !onPomodoroBreak
+        val focusEnforcing = SharedPrefsHelper.isFocusSessionActive(this) && !isOnPomodoroBreakFast()
         val ankiEnforcing = SharedPrefsHelper.isMorningAnkiLockActive(this)
         return offlineEnforcing || focusEnforcing || ankiEnforcing
     }
@@ -418,15 +433,9 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
             SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L &&
             studyConfig.offlineBlockRecents
-        val onPomodoroBreak = if (SharedPrefsHelper.isFocusSessionActive(this)) {
-            com.mindful.android.models.PomodoroState
-                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
-                ?.reconcile(System.currentTimeMillis())
-                ?.phase == "breakTime"
-        } else false
         val focusBlackout = studyConfig.focusBlackoutLauncherEnabled &&
             SharedPrefsHelper.isFocusSessionActive(this) &&
-            !onPomodoroBreak
+            !isOnPomodoroBreakFast()
         val shouldPersistInApps = studyConfig.keepBottomBarBlockedInApps && (offlineEnforcing || focusBlackout)
         val shouldShow = blackoutShieldRequested || shouldPersistInApps
         setBottomTouchShieldVisible(shouldShow, fullHeight = blackoutShieldRequested)
@@ -526,21 +535,17 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
             SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L &&
             studyConfig.offlineBlockRecents
-        val onPomodoroBreak = if (SharedPrefsHelper.isFocusSessionActive(this)) {
-            com.mindful.android.models.PomodoroState
-                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
-                ?.reconcile(System.currentTimeMillis())
-                ?.phase == "breakTime"
-        } else false
         val focusBlackout = studyConfig.focusBlackoutLauncherEnabled &&
             SharedPrefsHelper.isFocusSessionActive(this) &&
-            !onPomodoroBreak
+            !isOnPomodoroBreakFast()
         if (!offlineEnforcing && !focusBlackout) return false
 
-        // On Xiaomi HyperOS/MIUI, Pixel, OneUI, ColorOS, and Lenovo tablets, Recents often
-        // runs directly inside the Home launcher package without a distinct Recents class name.
-        val homeLaunchers = com.mindful.android.helpers.device.ImpSystemAppsHelper
-            .getHomeLauncherPackages(packageManager, this.packageName)
+        // On Xiaomi HyperOS/MIUI (Redmi Pad), Recents often runs inside the Home launcher package.
+        val homeLaunchers = cachedHomeLaunchers.ifEmpty {
+            com.mindful.android.helpers.device.ImpSystemAppsHelper
+                .getHomeLauncherPackages(packageManager, this.packageName)
+                .also { cachedHomeLaunchers = it }
+        }
         if (packageName in homeLaunchers) {
             return true
         }
@@ -684,6 +689,12 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             if (wellbeing.blockNsfwSites) BrowserManager.initializeNsfwDomains()
             else BrowserManager.clearNsfwDomains()
 
+            // Refresh in-memory caches used on accessibility hot paths
+            cachedHomeLaunchers = com.mindful.android.helpers.device.ImpSystemAppsHelper
+                .getHomeLauncherPackages(pm, packageName)
+            cachedPomodoroState = com.mindful.android.models.PomodoroState
+                .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+
             Log.d(
                 TAG, "refreshServiceConfig: Accessibility service config updated successfully: " +
                         "\n settings: $wellbeing" +
@@ -699,16 +710,25 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences, changedKey: String?) {
         changedKey?.let { key ->
-            if (key == SharedPrefsHelper.PREF_KEY_WELLBEING_SETTINGS) {
-                Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
-                wellbeing = SharedPrefsHelper.getSetWellBeingSettings(this, null)
-                refreshServiceConfig()
-            } else if (key == SharedPrefsHelper.PREF_KEY_STUDY_CONFIG) {
-                Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
-                studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
-                refreshServiceConfig()
-                if (::floatingToolsManager.isInitialized) floatingToolsManager.updateConfig(studyConfig)
-                syncBottomTouchShield()
+            when (key) {
+                SharedPrefsHelper.PREF_KEY_WELLBEING_SETTINGS -> {
+                    Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
+                    wellbeing = SharedPrefsHelper.getSetWellBeingSettings(this, null)
+                    refreshServiceConfig()
+                }
+                SharedPrefsHelper.PREF_KEY_STUDY_CONFIG -> {
+                    Log.d(TAG, "OnSharedPrefsChanged: Key changed = $changedKey")
+                    studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
+                    refreshServiceConfig()
+                    if (::floatingToolsManager.isInitialized) floatingToolsManager.updateConfig(studyConfig)
+                    syncBottomTouchShield()
+                }
+                SharedPrefsHelper.PREF_KEY_POMODORO_STATE -> {
+                    cachedPomodoroState = com.mindful.android.models.PomodoroState
+                        .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+                    if (::floatingToolsManager.isInitialized) floatingToolsManager.notifyStateChanged()
+                    syncBottomTouchShield()
+                }
             }
         }
     }

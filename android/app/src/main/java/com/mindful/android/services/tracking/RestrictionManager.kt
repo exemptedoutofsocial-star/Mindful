@@ -63,6 +63,7 @@ class RestrictionManager(
     // from actual foreground intervals, reconciled with (not added to) OS usage.
     private val hourlyObservedMs = mutableMapOf<String, Long>()
     private val dailyObservedMs = mutableMapOf<String, Long>()
+    private val lastLeftChatAppElapsed = ConcurrentHashMap<String, Long>()
     private var observedHourStart = -1L
     private var observedDayStart = -1L
     private var observedPackage: String? = null
@@ -85,7 +86,15 @@ class RestrictionManager(
 
     @Synchronized
     fun finishHourlyObservation() {
-        if (observedPackage == null && !studyConfig.hourlyChatLimitEnabled) return
+        val pkg = observedPackage
+        if (pkg != null && pkg in studyConfig.chatApps && studyConfig.chatReopenCooldownEnabled) {
+            val stayedMs = (SystemClock.elapsedRealtime() - observedStartElapsed).coerceAtLeast(0L)
+            // Only arm cooldown if user actually opened the chat app for > 3 seconds
+            if (stayedMs >= 3_000L) {
+                lastLeftChatAppElapsed[pkg] = SystemClock.elapsedRealtime()
+            }
+        }
+        if (pkg == null && !studyConfig.hourlyChatLimitEnabled) return
         val now = System.currentTimeMillis()
         val currentHour = hourStart(now)
         val currentDay = dayStart(now)
@@ -100,7 +109,7 @@ class RestrictionManager(
             dailyObservedMs.clear()
             observedDayStart = currentDay
         }
-        observedPackage?.let { packageName ->
+        pkg?.let { packageName ->
             val inHour = if (sameHour) elapsed else minOf(elapsed, (now - currentHour).coerceAtLeast(0L))
             hourlyObservedMs[packageName] = (hourlyObservedMs[packageName] ?: 0L) + inHour
             val inDay = if (sameDay) elapsed else minOf(elapsed, (now - currentDay).coerceAtLeast(0L))
@@ -122,7 +131,9 @@ class RestrictionManager(
 
     @Synchronized
     fun startHourlyObservation(packageName: String) {
-        if (studyConfig.hourlyChatLimitEnabled && packageName in studyConfig.chatApps) {
+        if ((studyConfig.hourlyChatLimitEnabled || studyConfig.chatReopenCooldownEnabled) &&
+            packageName in studyConfig.chatApps
+        ) {
             observedPackage = packageName
             observedStartElapsed = SystemClock.elapsedRealtime()
         }
@@ -351,7 +362,27 @@ class RestrictionManager(
             }
         }
 
-        // Precedence 5b: Hourly Chat/DM Budget (e.g. max 10 mins per hour, strictly UNDER daily limit)
+        // Precedence 5b: Chat App Reopen Cooldown (reduces anxious compulsive re-checking)
+        if (studyConfig.chatReopenCooldownEnabled && packageName in studyConfig.chatApps) {
+            val leftAt = lastLeftChatAppElapsed[packageName] ?: 0L
+            if (leftAt > 0L) {
+                val cooldownMs = studyConfig.chatReopenCooldownMins * 60_000L
+                val elapsedSinceLeave = SystemClock.elapsedRealtime() - leftAt
+                if (elapsedSinceLeave < cooldownMs) {
+                    val leftSec = ((cooldownMs - elapsedSinceLeave + 999L) / 1000L).toInt()
+                    val leftMins = leftSec / 60
+                    val remSecs = leftSec % 60
+                    return RestrictionState(
+                        type = RestrictionType.SCHEDULED_CHAT,
+                        detail = "Short breath cooldown: ${leftMins}m ${remSecs}s left before reopening. Silence right now ≠ anything is wrong.",
+                        actionLabel = "Edit Cooldown",
+                        actionUri = "com.mindful.android://open/study?tab=2",
+                    )
+                }
+            }
+        }
+
+        // Precedence 5c: Hourly Chat/DM Budget (e.g. max 10 mins per hour, strictly UNDER daily limit)
         if (studyConfig.hourlyChatLimitEnabled && packageName in studyConfig.chatApps) {
             val nowMs = System.currentTimeMillis()
             val hourStartMs = hourStart(nowMs)

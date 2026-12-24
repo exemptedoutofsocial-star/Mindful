@@ -33,6 +33,23 @@ class StudyConfigNotifier extends StateNotifier<StudyConfig> {
       if (!mounted) return false;
       final saved = await MethodChannelService.instance
           .updateStudyConfigJson(jsonEncode(next.toJson()));
+      if (saved && state.settingsEditCooldownEnabled && next.settingsEditCooldownEnabled) {
+        final onlyHarmlessUiChanged =
+            state.activeSubjectTag != next.activeSubjectTag ||
+            state.topThreeTodosOnly != next.topThreeTodosOnly ||
+            state.ifThenCue != next.ifThenCue;
+        if (!onlyHarmlessUiChanged) {
+          final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+          final rawP = await MethodChannelService.instance.getStudyProgressJson();
+          final p = StudyProgress.fromJsonString(rawP);
+          final nextP = p.copyWith(
+            settingsEditsDateKey: todayKey,
+            settingsEditsCount: p.settingsEditsToday(todayKey) + 1,
+          );
+          await MethodChannelService.instance
+              .saveStudyProgressJson(jsonEncode(nextP.toJson()));
+        }
+      }
       await load();
       return saved;
     });
@@ -319,13 +336,15 @@ class StudyProgressNotifier extends StateNotifier<StudyProgress> {
         ),
       );
 
-  Future<bool> addBrainDump(String text) {
+  Future<bool> addBrainDump(String text, {String tag = 'Idea'}) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return Future.value(false);
+    final safeTag = BrainDumpItem.validTags.contains(tag) ? tag : 'Idea';
     return _mutate((p) {
       final item = BrainDumpItem(
         id: '${DateTime.now().microsecondsSinceEpoch}',
         text: trimmed,
+        tag: safeTag,
         createdAtMs: DateTime.now().millisecondsSinceEpoch,
       );
       return p.copyWith(
@@ -342,6 +361,52 @@ class StudyProgressNotifier extends StateNotifier<StudyProgress> {
               .toList(),
         ),
       );
+
+  Future<bool> addDelayVaultDraft(String text, {int waitMinutes = 15}) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return Future.value(false);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return _mutate((p) {
+      final item = DelayVaultItem(
+        id: '$now',
+        draftText: trimmed,
+        createdAtMs: now,
+        unlockAtMs: now + waitMinutes.clamp(5, 60) * 60000,
+      );
+      return p.copyWith(
+        delayVaultItems: [item, ...p.delayVaultItems.take(29)],
+        xpTotal: p.xpTotal + 5,
+      );
+    });
+  }
+
+  Future<bool> removeDelayVaultItem(String id) => _mutate(
+        (p) => p.copyWith(
+          delayVaultItems: p.delayVaultItems
+              .where((item) => item.id != id)
+              .toList(),
+        ),
+      );
+
+  Future<bool> recordSubjectFocusMinutes(String tag, int minutes) =>
+      _mutate((p) {
+        if (minutes <= 0) return p;
+        final nextMap = Map<String, int>.from(p.subjectFocusMinutes);
+        final key = tag.trim().isEmpty ? 'Class 11' : tag.trim();
+        nextMap[key] = (nextMap[key] ?? 0) + minutes;
+        return p.copyWith(subjectFocusMinutes: nextMap);
+      });
+
+  Future<bool> recordSettingsEdit() => _mutate((p) {
+        final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+        final count = p.settingsEditsDateKey == todayKey
+            ? p.settingsEditsCount + 1
+            : 1;
+        return p.copyWith(
+          settingsEditsDateKey: todayKey,
+          settingsEditsCount: count,
+        );
+      });
 }
 
 final dailyTodosProvider =

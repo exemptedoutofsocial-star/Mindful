@@ -31,6 +31,18 @@ class StudyConfig {
   final bool floatingTimerEnabled;
   final bool floatingBrainDumpEnabled;
 
+  // ADHD-I / OCD / Anxious Attachment supports (no background music; user uses Spotify)
+  final bool transitionWarningsEnabled;
+  final bool antiDriftPulseEnabled;
+  final int antiDriftPulseMins;
+  final String ifThenCue;
+  final bool settingsEditCooldownEnabled;
+  final int settingsEditMaxPerDay;
+  final bool chatReopenCooldownEnabled;
+  final int chatReopenCooldownMins;
+  final bool topThreeTodosOnly;
+  final String activeSubjectTag;
+
   final bool morningPlannerEnabled;
   final int morningPlannerTod;
   final bool morningAnkiMandatory;
@@ -66,6 +78,16 @@ class StudyConfig {
     this.autostartOnBoot = true,
     this.floatingTimerEnabled = true,
     this.floatingBrainDumpEnabled = true,
+    this.transitionWarningsEnabled = true,
+    this.antiDriftPulseEnabled = true,
+    this.antiDriftPulseMins = 15,
+    this.ifThenCue = '',
+    this.settingsEditCooldownEnabled = false,
+    this.settingsEditMaxPerDay = 2,
+    this.chatReopenCooldownEnabled = false,
+    this.chatReopenCooldownMins = 10,
+    this.topThreeTodosOnly = true,
+    this.activeSubjectTag = 'Class 11',
     this.morningPlannerEnabled = false,
     this.morningPlannerTod = 7 * 60,
     this.morningAnkiMandatory = false,
@@ -102,6 +124,16 @@ class StudyConfig {
     bool? autostartOnBoot,
     bool? floatingTimerEnabled,
     bool? floatingBrainDumpEnabled,
+    bool? transitionWarningsEnabled,
+    bool? antiDriftPulseEnabled,
+    int? antiDriftPulseMins,
+    String? ifThenCue,
+    bool? settingsEditCooldownEnabled,
+    int? settingsEditMaxPerDay,
+    bool? chatReopenCooldownEnabled,
+    int? chatReopenCooldownMins,
+    bool? topThreeTodosOnly,
+    String? activeSubjectTag,
     bool? morningPlannerEnabled,
     int? morningPlannerTod,
     bool? morningAnkiMandatory,
@@ -153,6 +185,22 @@ class StudyConfig {
         floatingTimerEnabled: floatingTimerEnabled ?? this.floatingTimerEnabled,
         floatingBrainDumpEnabled:
             floatingBrainDumpEnabled ?? this.floatingBrainDumpEnabled,
+        transitionWarningsEnabled:
+            transitionWarningsEnabled ?? this.transitionWarningsEnabled,
+        antiDriftPulseEnabled:
+            antiDriftPulseEnabled ?? this.antiDriftPulseEnabled,
+        antiDriftPulseMins: antiDriftPulseMins ?? this.antiDriftPulseMins,
+        ifThenCue: ifThenCue ?? this.ifThenCue,
+        settingsEditCooldownEnabled:
+            settingsEditCooldownEnabled ?? this.settingsEditCooldownEnabled,
+        settingsEditMaxPerDay:
+            settingsEditMaxPerDay ?? this.settingsEditMaxPerDay,
+        chatReopenCooldownEnabled:
+            chatReopenCooldownEnabled ?? this.chatReopenCooldownEnabled,
+        chatReopenCooldownMins:
+            chatReopenCooldownMins ?? this.chatReopenCooldownMins,
+        topThreeTodosOnly: topThreeTodosOnly ?? this.topThreeTodosOnly,
+        activeSubjectTag: activeSubjectTag ?? this.activeSubjectTag,
         morningPlannerEnabled:
             morningPlannerEnabled ?? this.morningPlannerEnabled,
         morningPlannerTod: morningPlannerTod ?? this.morningPlannerTod,
@@ -191,6 +239,16 @@ class StudyConfig {
         'autostartOnBoot': autostartOnBoot,
         'floatingTimerEnabled': floatingTimerEnabled,
         'floatingBrainDumpEnabled': floatingBrainDumpEnabled,
+        'transitionWarningsEnabled': transitionWarningsEnabled,
+        'antiDriftPulseEnabled': antiDriftPulseEnabled,
+        'antiDriftPulseMins': antiDriftPulseMins,
+        'ifThenCue': ifThenCue,
+        'settingsEditCooldownEnabled': settingsEditCooldownEnabled,
+        'settingsEditMaxPerDay': settingsEditMaxPerDay,
+        'chatReopenCooldownEnabled': chatReopenCooldownEnabled,
+        'chatReopenCooldownMins': chatReopenCooldownMins,
+        'topThreeTodosOnly': topThreeTodosOnly,
+        'activeSubjectTag': activeSubjectTag,
         'morningPlannerEnabled': morningPlannerEnabled,
         'morningPlannerTod': morningPlannerTod,
         'morningAnkiMandatory': morningAnkiMandatory,
@@ -249,6 +307,25 @@ class StudyConfig {
         floatingTimerEnabled: map['floatingTimerEnabled'] as bool? ?? true,
         floatingBrainDumpEnabled:
             map['floatingBrainDumpEnabled'] as bool? ?? true,
+        transitionWarningsEnabled:
+            map['transitionWarningsEnabled'] as bool? ?? true,
+        antiDriftPulseEnabled: map['antiDriftPulseEnabled'] as bool? ?? true,
+        antiDriftPulseMins:
+            ((map['antiDriftPulseMins'] as num?)?.toInt() ?? 15).clamp(10, 45).toInt(),
+        ifThenCue: map['ifThenCue'] as String? ?? '',
+        settingsEditCooldownEnabled:
+            map['settingsEditCooldownEnabled'] as bool? ?? false,
+        settingsEditMaxPerDay:
+            ((map['settingsEditMaxPerDay'] as num?)?.toInt() ?? 2).clamp(1, 5).toInt(),
+        chatReopenCooldownEnabled:
+            map['chatReopenCooldownEnabled'] as bool? ?? false,
+        chatReopenCooldownMins:
+            ((map['chatReopenCooldownMins'] as num?)?.toInt() ?? 10).clamp(2, 30).toInt(),
+        topThreeTodosOnly: map['topThreeTodosOnly'] as bool? ?? true,
+        activeSubjectTag:
+            (map['activeSubjectTag'] as String?)?.trim().isNotEmpty == true
+                ? (map['activeSubjectTag'] as String).trim()
+                : 'Class 11',
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
         morningPlannerTod: (map['morningPlannerTod'] as int? ?? 7 * 60).clamp(0, 1439).toInt(),
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,
@@ -466,21 +543,26 @@ class DailyTodoItem {
 }
 
 class BrainDumpItem {
+  static const List<String> validTags = ['Idea', 'Mistake', 'Kanji'];
+
   final String id;
   final String text;
+  final String tag;
   final int createdAtMs;
   final bool archived;
 
   const BrainDumpItem({
     required this.id,
     required this.text,
+    this.tag = 'Idea',
     required this.createdAtMs,
     this.archived = false,
   });
 
-  BrainDumpItem copyWith({bool? archived}) => BrainDumpItem(
+  BrainDumpItem copyWith({bool? archived, String? tag}) => BrainDumpItem(
         id: id,
         text: text,
+        tag: tag ?? this.tag,
         createdAtMs: createdAtMs,
         archived: archived ?? this.archived,
       );
@@ -488,15 +570,53 @@ class BrainDumpItem {
   Map<String, dynamic> toJson() => {
         'id': id,
         'text': text,
+        'tag': tag,
         'createdAtMs': createdAtMs,
         'archived': archived,
       };
 
-  static BrainDumpItem fromJson(Map<String, dynamic> map) => BrainDumpItem(
+  static BrainDumpItem fromJson(Map<String, dynamic> map) {
+    final rawTag = map['tag'] as String? ?? 'Idea';
+    return BrainDumpItem(
+      id: map['id'] as String? ?? '',
+      text: map['text'] as String? ?? '',
+      tag: validTags.contains(rawTag) ? rawTag : 'Idea',
+      createdAtMs: (map['createdAtMs'] as num?)?.toInt() ?? 0,
+      archived: map['archived'] as bool? ?? false,
+    );
+  }
+}
+
+class DelayVaultItem {
+  final String id;
+  final String draftText;
+  final int createdAtMs;
+  final int unlockAtMs;
+
+  const DelayVaultItem({
+    required this.id,
+    required this.draftText,
+    required this.createdAtMs,
+    required this.unlockAtMs,
+  });
+
+  bool isUnlockedAt(int nowMs) => nowMs >= unlockAtMs;
+
+  int remainingSecondsAt(int nowMs) =>
+      nowMs >= unlockAtMs ? 0 : ((unlockAtMs - nowMs) + 999) ~/ 1000;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'draftText': draftText,
+        'createdAtMs': createdAtMs,
+        'unlockAtMs': unlockAtMs,
+      };
+
+  static DelayVaultItem fromJson(Map<String, dynamic> map) => DelayVaultItem(
         id: map['id'] as String? ?? '',
-        text: map['text'] as String? ?? '',
+        draftText: map['draftText'] as String? ?? '',
         createdAtMs: (map['createdAtMs'] as num?)?.toInt() ?? 0,
-        archived: map['archived'] as bool? ?? false,
+        unlockAtMs: (map['unlockAtMs'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -562,6 +682,13 @@ class StudyReward {
 }
 
 class StudyProgress {
+  static const List<String> subjectTags = [
+    'Class 11',
+    'JLPT N4',
+    'Error Review',
+    'Revision',
+  ];
+
   final Map<String, int> todoHeatmap;
   final int dailyTodoGoal;
   final int streakCurrent;
@@ -575,6 +702,10 @@ class StudyProgress {
   final String doneForTodayDateKey;
   final String calmAnchorNote;
   final List<BrainDumpItem> brainDumpItems;
+  final Map<String, int> subjectFocusMinutes;
+  final List<DelayVaultItem> delayVaultItems;
+  final String settingsEditsDateKey;
+  final int settingsEditsCount;
 
   static const String defaultAnchor =
       'I am safe to go at a gentle pace. One tiny step is enough right now.';
@@ -593,10 +724,17 @@ class StudyProgress {
     this.doneForTodayDateKey = '',
     this.calmAnchorNote = defaultAnchor,
     this.brainDumpItems = const [],
+    this.subjectFocusMinutes = const {},
+    this.delayVaultItems = const [],
+    this.settingsEditsDateKey = '',
+    this.settingsEditsCount = 0,
   });
 
   int get level => (xpTotal ~/ 100) + 1;
   int get xpIntoLevel => xpTotal % 100;
+
+  int settingsEditsToday(String todayKey) =>
+      settingsEditsDateKey == todayKey ? settingsEditsCount : 0;
 
   static String dateKeyOf(DateTime dt) =>
       '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
@@ -623,6 +761,10 @@ class StudyProgress {
     String? doneForTodayDateKey,
     String? calmAnchorNote,
     List<BrainDumpItem>? brainDumpItems,
+    Map<String, int>? subjectFocusMinutes,
+    List<DelayVaultItem>? delayVaultItems,
+    String? settingsEditsDateKey,
+    int? settingsEditsCount,
   }) =>
       StudyProgress(
         todoHeatmap: todoHeatmap ?? this.todoHeatmap,
@@ -639,6 +781,10 @@ class StudyProgress {
         doneForTodayDateKey: doneForTodayDateKey ?? this.doneForTodayDateKey,
         calmAnchorNote: calmAnchorNote ?? this.calmAnchorNote,
         brainDumpItems: brainDumpItems ?? this.brainDumpItems,
+        subjectFocusMinutes: subjectFocusMinutes ?? this.subjectFocusMinutes,
+        delayVaultItems: delayVaultItems ?? this.delayVaultItems,
+        settingsEditsDateKey: settingsEditsDateKey ?? this.settingsEditsDateKey,
+        settingsEditsCount: settingsEditsCount ?? this.settingsEditsCount,
       );
 
   /// Updates the compassionate streak using up to 2 weekly rest/grace days so
@@ -718,6 +864,10 @@ class StudyProgress {
         'doneForTodayDateKey': doneForTodayDateKey,
         'calmAnchorNote': calmAnchorNote,
         'brainDumpItems': brainDumpItems.map((e) => e.toJson()).toList(),
+        'subjectFocusMinutes': subjectFocusMinutes,
+        'delayVaultItems': delayVaultItems.map((e) => e.toJson()).toList(),
+        'settingsEditsDateKey': settingsEditsDateKey,
+        'settingsEditsCount': settingsEditsCount,
       };
 
   static StudyProgress fromJsonString(String raw) {
@@ -736,6 +886,18 @@ class StudyProgress {
           .whereType<Map<String, dynamic>>()
           .map(BrainDumpItem.fromJson)
           .where((e) => e.text.trim().isNotEmpty)
+          .toList();
+      final rawSubjects = (map['subjectFocusMinutes'] as Map?) ?? {};
+      final subjectMins = <String, int>{};
+      rawSubjects.forEach((k, v) {
+        final mins = (v as num?)?.toInt() ?? 0;
+        if (mins > 0) subjectMins[k.toString()] = mins;
+      });
+      final rawVault = (map['delayVaultItems'] as List?) ?? [];
+      final vault = rawVault
+          .whereType<Map<String, dynamic>>()
+          .map(DelayVaultItem.fromJson)
+          .where((e) => e.draftText.trim().isNotEmpty)
           .toList();
 
       return StudyProgress(
@@ -757,6 +919,10 @@ class StudyProgress {
             ? (map['calmAnchorNote'] as String).trim()
             : defaultAnchor,
         brainDumpItems: dumps,
+        subjectFocusMinutes: subjectMins,
+        delayVaultItems: vault,
+        settingsEditsDateKey: map['settingsEditsDateKey'] as String? ?? '',
+        settingsEditsCount: (map['settingsEditsCount'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
       return const StudyProgress();

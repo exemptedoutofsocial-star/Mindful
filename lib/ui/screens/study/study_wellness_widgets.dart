@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/models/study_models.dart';
@@ -137,6 +138,54 @@ class StudyProgressBannerCard extends ConsumerWidget {
                       }
                     },
                   ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Subject Focus Tag selector & logged minutes summary (Class 11, JLPT N4, Error Review, Revision).
+class SubjectFocusSummaryCard extends ConsumerWidget {
+  const SubjectFocusSummaryCard({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cfg = ref.watch(studyConfigProvider);
+    final subjectMins =
+        ref.watch(studyProgressProvider.select((v) => v.subjectFocusMinutes));
+    final cfgNotifier = ref.read(studyConfigProvider.notifier);
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const StyledText(
+            "Active Study Track",
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+          ),
+          const SizedBox(height: 4),
+          const StyledText(
+            "Tag focus sessions to balance Class 11 & JLPT N4 steadily.",
+            fontSize: 11,
+            isSubtitle: true,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: StudyProgress.subjectTags.map((tag) {
+              final mins = subjectMins[tag] ?? 0;
+              final selected = cfg.activeSubjectTag == tag;
+              return ChoiceChip(
+                label: Text(mins > 0 ? "$tag • ${mins}m" : tag),
+                selected: selected,
+                onSelected: (_) =>
+                    cfgNotifier.update(cfg.copyWith(activeSubjectTag: tag)),
+              );
+            }).toList(),
           ),
         ],
       ),
@@ -326,7 +375,7 @@ class StudyRewardsShelfCard extends ConsumerWidget {
   }
 }
 
-/// Brain Dump inbox connected to the draggable focus-mode bubble.
+/// Tagged Brain Dump inbox (`Idea` / `Mistake` / `Kanji`) synced with the floating bubble.
 class BrainDumpInboxCard extends ConsumerStatefulWidget {
   const BrainDumpInboxCard({super.key});
 
@@ -336,6 +385,8 @@ class BrainDumpInboxCard extends ConsumerStatefulWidget {
 
 class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
   final _dumpController = TextEditingController();
+  String _selectedTag = 'Idea';
+  String _filterTag = 'All';
 
   @override
   void dispose() {
@@ -346,10 +397,12 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
   Future<void> _submitDump() async {
     final text = _dumpController.text.trim();
     if (text.isEmpty) return;
-    final saved = await ref.read(studyProgressProvider.notifier).addBrainDump(text);
+    final saved = await ref
+        .read(studyProgressProvider.notifier)
+        .addBrainDump(text, tag: _selectedTag);
     if (saved && mounted) {
       _dumpController.clear();
-      context.showSnackAlert("Parked safely in Brain Dump (+5 XP).");
+      context.showSnackAlert("Saved under $_selectedTag (+5 XP).");
     }
   }
 
@@ -358,6 +411,9 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
     final dumps = ref.watch(studyProgressProvider.select((v) => v.brainDumpItems));
     final progressNotifier = ref.read(studyProgressProvider.notifier);
     final todoNotifier = ref.read(dailyTodosProvider.notifier);
+    final filtered = _filterTag == 'All'
+        ? dumps
+        : dumps.where((e) => e.tag == _filterTag).toList();
 
     return RoundedContainer(
       padding: const EdgeInsets.all(14),
@@ -368,7 +424,7 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
             children: [
               const Expanded(
                 child: StyledText(
-                  "Brain Dump Inbox",
+                  "Tagged Brain Dump (Idea / Mistake / Kanji)",
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                 ),
@@ -382,9 +438,21 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
             ],
           ),
           const StyledText(
-            "Catch intrusive thoughts or ideas without breaking flow. Decide later.",
+            "Catch wandering thoughts, Class 11 mistakes, or forgotten JLPT N4 kanji for Sunday review.",
             fontSize: 11,
             isSubtitle: true,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            children: BrainDumpItem.validTags.map((tag) {
+              return ChoiceChip(
+                label: Text(tag, style: const TextStyle(fontSize: 11)),
+                selected: _selectedTag == tag,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => setState(() => _selectedTag = tag),
+              );
+            }).toList(),
           ),
           const SizedBox(height: 8),
           Row(
@@ -394,9 +462,13 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
                   controller: _dumpController,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _submitDump(),
-                  decoration: const InputDecoration(
-                    hintText: "Drop a thought for later...",
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    hintText: switch (_selectedTag) {
+                      'Mistake' => "Mistake or concept to revise...",
+                      'Kanji' => "Kanji / word you forgot...",
+                      _ => "Drop a thought for later...",
+                    },
+                    border: const OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
@@ -410,14 +482,43 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
           ),
           if (dumps.isNotEmpty) ...[
             const SizedBox(height: 10),
-            ...dumps.take(6).map((item) {
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: ['All', ...BrainDumpItem.validTags].map((tag) {
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: FilterChip(
+                      label: Text(
+                        tag == 'All'
+                            ? "All (${dumps.length})"
+                            : "$tag (${dumps.where((e) => e.tag == tag).length})",
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      selected: _filterTag == tag,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() => _filterTag = tag),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...filtered.take(8).map((item) {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 6),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: StyledText(item.text, fontSize: 13),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      margin: const EdgeInsets.only(right: 8),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: StyledText(item.tag, fontSize: 10, fontWeight: FontWeight.bold),
                     ),
+                    Expanded(child: StyledText(item.text, fontSize: 13)),
                     IconButton(
                       tooltip: "Move to Daily To-Do",
                       visualDensity: VisualDensity.compact,
@@ -449,10 +550,157 @@ class _BrainDumpInboxCardState extends ConsumerState<BrainDumpInboxCard> {
   }
 }
 
-/// Supportive, non-stigmatizing toolkit designed for ADHD-I, OCD, and anxious attachment:
-/// - "One Tiny Step" 2-minute gentle starter timer (reduces task paralysis)
-/// - Calm 4-4-4 breathing pacer (interrupts anxiety/rumination spirals)
-/// - Editable personal grounding anchor note
+/// 15-Minute Message Parking / Delay Vault for anxious-attachment urges.
+class MessageDelayVaultCard extends ConsumerStatefulWidget {
+  const MessageDelayVaultCard({super.key});
+
+  @override
+  ConsumerState<MessageDelayVaultCard> createState() =>
+      _MessageDelayVaultCardState();
+}
+
+class _MessageDelayVaultCardState extends ConsumerState<MessageDelayVaultCard> {
+  final _draftController = TextEditingController();
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted &&
+          ref.read(studyProgressProvider).delayVaultItems.isNotEmpty) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _draftController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _parkDraft() async {
+    final text = _draftController.text.trim();
+    if (text.isEmpty) return;
+    final saved = await ref
+        .read(studyProgressProvider.notifier)
+        .addDelayVaultDraft(text, waitMinutes: 15);
+    if (saved && mounted) {
+      _draftController.clear();
+      context.showSnackAlert(
+        "Parked for 15 min (+5 XP). Silence right now ≠ anything is wrong.",
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items =
+        ref.watch(studyProgressProvider.select((v) => v.delayVaultItems));
+    final notifier = ref.read(studyProgressProvider.notifier);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const StyledText(
+            "15-Min Message Delay Vault",
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+          ),
+          const SizedBox(height: 4),
+          const StyledText(
+            "Want to double-text or check right away? Park the draft here for 15 min. Silence ≠ abandonment.",
+            fontSize: 11,
+            isSubtitle: true,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _draftController,
+                  maxLines: 2,
+                  minLines: 1,
+                  decoration: const InputDecoration(
+                    hintText: "Write what you want to send...",
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                onPressed: _parkDraft,
+                child: const Text("Wait 15m"),
+              ),
+            ],
+          ),
+          if (items.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...items.take(4).map((item) {
+              final unlocked = item.isUnlockedAt(nowMs);
+              final remSec = item.remainingSecondsAt(nowMs);
+              final remMin = (remSec + 59) ~/ 60;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Icon(
+                      unlocked
+                          ? FluentIcons.lock_open_20_regular
+                          : FluentIcons.clock_20_regular,
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: StyledText(
+                        unlocked
+                            ? item.draftText
+                            : "Cooling down ($remMin min left) — you're safe to wait.",
+                        fontSize: 12,
+                        isSubtitle: !unlocked,
+                      ),
+                    ),
+                    if (unlocked)
+                      IconButton(
+                        tooltip: "Copy draft",
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(FluentIcons.copy_20_regular, size: 16),
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: item.draftText),
+                          );
+                          if (context.mounted) {
+                            context.showSnackAlert("Copied — send only if you still want to.");
+                          }
+                        },
+                      ),
+                    IconButton(
+                      tooltip: "Let go",
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(FluentIcons.dismiss_20_regular, size: 16),
+                      onPressed: () => notifier.removeDelayVaultItem(item.id),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Supportive toolkit tailored for ADHD-I, OCD, and anxious attachment:
+/// - "If-Then" launch cue (reduces decision fatigue)
+/// - "One Tiny Step" 2-minute gentle starter timer
+/// - Single-pass 4-4-4 breathing reset + editable anchor note
 class GentleSupportToolkitCard extends ConsumerStatefulWidget {
   const GentleSupportToolkitCard({super.key, this.topPendingTaskTitle});
 
@@ -471,15 +719,19 @@ class _GentleSupportToolkitCardState
   Timer? _breathTimer;
   int _breathPhase = -1; // -1 idle, 0 inhale, 1 hold, 2 exhale
   int _breathTick = 0;
+  bool _completedSinglePass = false;
 
   bool _editingAnchor = false;
   final _anchorController = TextEditingController();
+  bool _editingCue = false;
+  final _cueController = TextEditingController();
 
   @override
   void dispose() {
     _tinyTimer?.cancel();
     _breathTimer?.cancel();
     _anchorController.dispose();
+    _cueController.dispose();
     super.dispose();
   }
 
@@ -499,7 +751,9 @@ class _GentleSupportToolkitCardState
       if (_tinySecondsLeft <= 1) {
         t.cancel();
         setState(() => _tinySecondsLeft = 0);
-        await ref.read(studyProgressProvider.notifier).awardXp(10, countStreakActivity: true);
+        await ref
+            .read(studyProgressProvider.notifier)
+            .awardXp(10, countStreakActivity: true);
         if (mounted) {
           context.showSnackAlert(
             "You started! (+10 XP). Continue if you feel like it, or stop proudly.",
@@ -511,6 +765,7 @@ class _GentleSupportToolkitCardState
     });
   }
 
+  // Single-pass breathing cycle: prevents compulsive repeated reassurance-checking.
   void _toggleBreathing() {
     if (_breathPhase >= 0) {
       _breathTimer?.cancel();
@@ -523,6 +778,7 @@ class _GentleSupportToolkitCardState
     setState(() {
       _breathPhase = 0;
       _breathTick = 4;
+      _completedSinglePass = false;
     });
     _breathTimer?.cancel();
     _breathTimer = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -532,10 +788,17 @@ class _GentleSupportToolkitCardState
       }
       if (_breathTick > 1) {
         setState(() => _breathTick--);
-      } else {
+      } else if (_breathPhase < 2) {
         setState(() {
-          _breathPhase = (_breathPhase + 1) % 3;
+          _breathPhase++;
           _breathTick = 4;
+        });
+      } else {
+        t.cancel();
+        setState(() {
+          _breathPhase = -1;
+          _breathTick = 0;
+          _completedSinglePass = true;
         });
       }
     });
@@ -544,13 +807,14 @@ class _GentleSupportToolkitCardState
   @override
   Widget build(BuildContext context) {
     final anchor = ref.watch(studyProgressProvider.select((v) => v.calmAnchorNote));
+    final ifThenCue = ref.watch(studyConfigProvider.select((v) => v.ifThenCue));
     final theme = Theme.of(context);
     final taskHint = widget.topPendingTaskTitle;
     final breathLabel = switch (_breathPhase) {
-      0 => "Breathe in gently... $_breathTick",
-      1 => "Hold softly... $_breathTick",
-      2 => "Exhale slowly... $_breathTick",
-      _ => "4-4-4 Calm Reset",
+      0 => "Inhale... $_breathTick",
+      1 => "Hold... $_breathTick",
+      2 => "Exhale... $_breathTick",
+      _ => _completedSinglePass ? "Done — return to step" : "1 Calm Breath",
     };
 
     return RoundedContainer(
@@ -565,11 +829,78 @@ class _GentleSupportToolkitCardState
           ),
           const SizedBox(height: 4),
           const StyledText(
-            "Built for low-friction starts, softer perfectionism, and calmer nervous systems.",
+            "Low-friction starts, single-pass calm resets, and clear If–Then cues.",
             fontSize: 11,
             isSubtitle: true,
           ),
           const SizedBox(height: 10),
+          // If-Then Launch Cue (ADHD-I)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primaryContainer.withAlpha(120),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: _editingCue
+                ? Column(
+                    children: [
+                      TextField(
+                        controller: _cueController,
+                        decoration: const InputDecoration(
+                          hintText: "e.g. When Anki hits 0 → open Maths Ch. 1",
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () => setState(() => _editingCue = false),
+                            child: const Text("Cancel"),
+                          ),
+                          FilledButton.tonal(
+                            onPressed: () async {
+                              final cfg = ref.read(studyConfigProvider);
+                              await ref.read(studyConfigProvider.notifier).update(
+                                    cfg.copyWith(ifThenCue: _cueController.text.trim()),
+                                  );
+                              if (mounted) setState(() => _editingCue = false);
+                            },
+                            child: const Text("Save"),
+                          ),
+                        ],
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      const Icon(FluentIcons.flash_20_regular, size: 16),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: StyledText(
+                          ifThenCue.isEmpty
+                              ? "If–Then cue: tap edit (e.g. After Anki → Maths)"
+                              : "If–Then: $ifThenCue",
+                          fontSize: 12,
+                          isSubtitle: ifThenCue.isEmpty,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: "Edit If-Then cue",
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(FluentIcons.edit_20_regular, size: 16),
+                        onPressed: () {
+                          _cueController.text = ifThenCue;
+                          setState(() => _editingCue = true);
+                        },
+                      ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 8),
           // Personal Grounding Anchor
           Container(
             width: double.infinity,
@@ -633,7 +964,7 @@ class _GentleSupportToolkitCardState
                   ),
           ),
           const SizedBox(height: 10),
-          // One Tiny Step (2-min ADHD-I starter)
+          // One Tiny Step + Single-Pass Calm Breath
           Row(
             children: [
               Expanded(

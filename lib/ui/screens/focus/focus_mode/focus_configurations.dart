@@ -206,13 +206,103 @@ class FocusConfigurations extends ConsumerWidget {
                 switchValue: studyCfg.floatingBrainDumpEnabled,
                 titleText: "Floating draggable Brain Dump",
                 subtitleText:
-                    "Shows a movable capture bubble during focus modes to park wandering thoughts (+5 XP).",
+                    "Shows a movable capture bubble during focus modes to park thoughts, mistakes, or kanji (+5 XP).",
                 onPressed: () async {
                   final latest = ref.read(studyConfigProvider);
                   await ref.read(studyConfigProvider.notifier).update(
                         latest.copyWith(
                           floatingBrainDumpEnabled:
                               !latest.floatingBrainDumpEnabled,
+                        ),
+                      );
+                },
+              ),
+
+              /// Gentle transition warnings (5m & 1m before end)
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.transitionWarningsEnabled,
+                titleText: "Gentle transition warnings (5m & 1m)",
+                subtitleText:
+                    "Soft vibration & notice before a focus block ends to ease ADHD task-switching.",
+                onPressed: () async {
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          transitionWarningsEnabled:
+                              !latest.transitionWarningsEnabled,
+                        ),
+                      );
+                },
+              ),
+
+              /// Anti-drift pulse check-in
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.antiDriftPulseEnabled,
+                titleText:
+                    "Anti-drift check-in (every ${studyCfg.antiDriftPulseMins}m)",
+                subtitleText:
+                    "Quiet nudge during focus work blocks: 'Still on your one step?'",
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(FluentIcons.subtract_20_regular, size: 18),
+                      onPressed: studyCfg.antiDriftPulseMins <= 10
+                          ? null
+                          : () {
+                              final latest = ref.read(studyConfigProvider);
+                              ref.read(studyConfigProvider.notifier).update(
+                                    latest.copyWith(
+                                      antiDriftPulseMins:
+                                          latest.antiDriftPulseMins - 5,
+                                    ),
+                                  );
+                            },
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(FluentIcons.add_20_regular, size: 18),
+                      onPressed: studyCfg.antiDriftPulseMins >= 45
+                          ? null
+                          : () {
+                              final latest = ref.read(studyConfigProvider);
+                              ref.read(studyConfigProvider.notifier).update(
+                                    latest.copyWith(
+                                      antiDriftPulseMins:
+                                          latest.antiDriftPulseMins + 5,
+                                    ),
+                                  );
+                            },
+                    ),
+                  ],
+                ),
+                onPressed: () async {
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          antiDriftPulseEnabled: !latest.antiDriftPulseEnabled,
+                        ),
+                      );
+                },
+              ),
+
+              /// OCD Settings-Edit Cooldown reminder
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.settingsEditCooldownEnabled,
+                titleText:
+                    "Anti-tweaking rule cooldown (${studyCfg.settingsEditMaxPerDay}/day)",
+                subtitleText:
+                    "Gentle reminder to stop tweaking Mindful settings and focus instead.",
+                onPressed: () async {
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          settingsEditCooldownEnabled:
+                              !latest.settingsEditCooldownEnabled,
                         ),
                       );
                 },

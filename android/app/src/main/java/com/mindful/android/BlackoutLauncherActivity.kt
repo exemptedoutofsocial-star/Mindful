@@ -294,12 +294,19 @@ class BlackoutLauncherActivity : AppCompatActivity() {
         }
     }
 
+    private var lastDockKey: String = ""
+
     private fun populateDock() {
+        val allowlist = getActiveAllowlist()
+            .filter { it != packageName && it != AppConstants.REMOVED_PACKAGE && it != AppConstants.TETHERING_PACKAGE }
+            .sorted()
+        val dockKey = "$mode|${allowlist.joinToString(",")}"
+        if (dockKey == lastDockKey && dockContainer.childCount > 0) return
+        lastDockKey = dockKey
+
         dockContainer.removeAllViews()
         val pm = packageManager
         val inflater = LayoutInflater.from(this)
-        val allowlist = getActiveAllowlist()
-            .filter { it != packageName && it != AppConstants.REMOVED_PACKAGE && it != AppConstants.TETHERING_PACKAGE }
 
         val resolvedApps = allowlist.mapNotNull { pkg ->
             runCatching {

@@ -229,6 +229,10 @@ class _PomodoroTab extends ConsumerWidget {
             ),
           ),
         ).sliver,
+        const SliverPadding(
+          padding: EdgeInsets.only(bottom: 10),
+          sliver: SliverToBoxAdapter(child: SubjectFocusSummaryCard()),
+        ),
         ContentSectionHeader(title: "Configuration").sliver,
         DefaultListTile(
           position: ItemPosition.top,
@@ -1279,6 +1283,58 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
             ],
           ),
         ).sliver,
+        // --- App Reopen Cooldown (reduces anxious re-checking) ---
+        ContentSectionHeader(title: "Chat App Reopen Cooldown").sliver,
+        DefaultListTile(
+          position: ItemPosition.top,
+          titleText: "Pause before reopening chat apps",
+          subtitleText:
+              "After leaving a selected chat app, waits ${cfg.chatReopenCooldownMins} min before reopening so anxious checking eases off.",
+          switchValue: cfg.chatReopenCooldownEnabled,
+          onPressed: () async {
+            if (cfg.chatReopenCooldownEnabled &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            notifier.update(cfg.copyWith(
+              chatReopenCooldownEnabled: !cfg.chatReopenCooldownEnabled,
+            ));
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Cooldown duration",
+          subtitleText: "${cfg.chatReopenCooldownMins} minutes",
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                icon: const Icon(FluentIcons.subtract_20_regular),
+                onPressed: cfg.chatReopenCooldownMins <= 2
+                    ? null
+                    : () async {
+                        if (cfg.chatReopenCooldownEnabled &&
+                            !await _canRelaxUnderInvincibleMode(context, ref)) {
+                          return;
+                        }
+                        notifier.update(cfg.copyWith(
+                          chatReopenCooldownMins:
+                              (cfg.chatReopenCooldownMins - 2).clamp(2, 30).toInt(),
+                        ));
+                      },
+              ),
+              IconButton(
+                icon: const Icon(FluentIcons.add_20_regular),
+                onPressed: cfg.chatReopenCooldownMins >= 30
+                    ? null
+                    : () => notifier.update(cfg.copyWith(
+                          chatReopenCooldownMins:
+                              (cfg.chatReopenCooldownMins + 2).clamp(2, 30).toInt(),
+                        )),
+              ),
+            ],
+          ),
+        ).sliver,
         ContentSectionHeader(
           title: "Chat / DM Apps (${cfg.chatApps.length} selected)",
         ).sliver,
@@ -1720,9 +1776,16 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   @override
   Widget build(BuildContext context) {
     final todos = ref.watch(dailyTodosProvider);
+    final cfg = ref.watch(studyConfigProvider);
+    final cfgNotifier = ref.read(studyConfigProvider.notifier);
     final notifier = ref.read(dailyTodosProvider.notifier);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final topPending = todos.where((t) => !t.isDone).firstOrNull?.title;
+    final pendingTodos = todos.where((t) => !t.isDone).toList();
+    final topPending = pendingTodos.firstOrNull?.title;
+    final displayedTodos = cfg.topThreeTodosOnly
+        ? pendingTodos.take(3).toList()
+        : todos;
+    final hiddenCount = todos.length - displayedTodos.length;
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
@@ -1731,7 +1794,27 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
           padding: EdgeInsets.only(top: 8, bottom: 10),
           sliver: SliverToBoxAdapter(child: StudyProgressBannerCard()),
         ),
-        ContentSectionHeader(title: "Daily To-Do").sliver,
+        const SliverPadding(
+          padding: EdgeInsets.only(bottom: 10),
+          sliver: SliverToBoxAdapter(child: SubjectFocusSummaryCard()),
+        ),
+        SliverToBoxAdapter(
+          child: Row(
+            children: [
+              const Expanded(child: ContentSectionHeader(title: "Daily To-Do")),
+              FilterChip(
+                label: Text(
+                  cfg.topThreeTodosOnly ? "Top 3 only" : "Showing all",
+                  style: const TextStyle(fontSize: 11),
+                ),
+                selected: cfg.topThreeTodosOnly,
+                visualDensity: VisualDensity.compact,
+                onSelected: (v) =>
+                    cfgNotifier.update(cfg.copyWith(topThreeTodosOnly: v)),
+              ),
+            ],
+          ),
+        ),
         // Pinned input + Add button always visible above the keyboard
         SliverPadding(
           padding: EdgeInsets.only(bottom: 8 + (bottomInset > 0 ? 8 : 0)),
@@ -1760,12 +1843,14 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
             ),
           ),
         ),
-        if (todos.isEmpty)
-          const Padding(
-            padding: EdgeInsets.all(20),
+        if (displayedTodos.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(20),
             child: Center(
               child: StyledText(
-                "No tasks yet. Add one small, doable task above!",
+                todos.isEmpty
+                    ? "No tasks yet. Add one small, doable task above!"
+                    : "All top tasks done! Toggle 'Top 3 only' to view completed items.",
                 fontSize: 13,
                 isSubtitle: true,
               ),
@@ -1775,13 +1860,13 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
           SliverList(
             delegate: SliverChildBuilderDelegate(
               (context, i) {
-                final task = todos[i];
+                final task = displayedTodos[i];
                 return DefaultListTile(
-                  position: todos.length == 1
+                  position: displayedTodos.length == 1
                       ? ItemPosition.none
                       : i == 0
                           ? ItemPosition.top
-                          : i == todos.length - 1
+                          : i == displayedTodos.length - 1
                               ? ItemPosition.bottom
                               : ItemPosition.mid,
                   leading: Checkbox(
@@ -1843,7 +1928,18 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                   ),
                 );
               },
-              childCount: todos.length,
+              childCount: displayedTodos.length,
+            ),
+          ),
+        if (hiddenCount > 0)
+          SliverToBoxAdapter(
+            child: Align(
+              alignment: Alignment.center,
+              child: TextButton(
+                onPressed: () =>
+                    cfgNotifier.update(cfg.copyWith(topThreeTodosOnly: false)),
+                child: Text("Show $hiddenCount more task${hiddenCount == 1 ? '' : 's'}"),
+              ),
             ),
           ),
         SliverPadding(
@@ -1851,6 +1947,10 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
           sliver: SliverToBoxAdapter(
             child: GentleSupportToolkitCard(topPendingTaskTitle: topPending),
           ),
+        ),
+        const SliverPadding(
+          padding: EdgeInsets.only(top: 12),
+          sliver: SliverToBoxAdapter(child: MessageDelayVaultCard()),
         ),
         const SliverPadding(
           padding: EdgeInsets.only(top: 12),

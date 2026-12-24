@@ -44,13 +44,35 @@ object ImpSystemAppsHelper {
             PackageManager.MATCH_DEFAULT_ONLY
         )?.activityInfo?.packageName
 
+    @Volatile
+    private var cachedHomePackages: Set<String> = emptySet()
+    @Volatile
+    private var cachedExcludePkg: String = ""
+    @Volatile
+    private var cacheTimestampMs: Long = 0L
+    private const val HOME_CACHE_TTL_MS = 5L * 60L * 1000L
+
+    /** Invalidates cached launcher packages when apps are installed/uninstalled. */
+    fun invalidateCache() {
+        cacheTimestampMs = 0L
+    }
+
     /**
      * Returns all installed HOME launcher package names (excluding [excludePackage] and Settings).
+     * Cached in memory to avoid heavy PackageManager Binder IPC on Helio G99 / HyperOS.
      */
     fun getHomeLauncherPackages(
         packageManager: PackageManager,
         excludePackage: String,
     ): Set<String> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cachedHomePackages
+        if (cached.isNotEmpty() &&
+            cachedExcludePkg == excludePackage &&
+            (now - cacheTimestampMs) < HOME_CACHE_TTL_MS
+        ) {
+            return cached
+        }
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val packages = HashSet<String>()
         runCatching {
@@ -63,6 +85,11 @@ object ImpSystemAppsHelper {
         packages.remove(excludePackage)
         packages.remove("com.android.settings")
         packages.remove("android")
+        if (packages.isNotEmpty()) {
+            cachedHomePackages = packages
+            cachedExcludePkg = excludePackage
+            cacheTimestampMs = now
+        }
         return packages
     }
 
