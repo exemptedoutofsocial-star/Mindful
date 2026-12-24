@@ -99,6 +99,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private var lastBlockElapsed = -500L
     private var lastRecentsBlockElapsed = -1000L
     private var lastPowerMenuBlockElapsed = -1000L
+    private var lastMultiWindowBlockElapsed = -1000L
     private var bottomShieldView: android.view.View? = null
     private var blackoutShieldRequested: Boolean = false
     private lateinit var floatingToolsManager: FocusFloatingToolsManager
@@ -254,10 +255,95 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             }
             // Only Reddit needs the original node. Other study checks use a fresh root.
             val eventSource = if (eventPackageName == REDDIT_PACKAGE) event.source else null
-            enqueueEvent(eventPackageName, eventClassName, eventSource, event.windowId)
+            enqueueEvent(
+                eventPackageName = eventPackageName,
+                eventClassName = eventClassName,
+                eventSource = eventSource,
+                eventWindowId = event.windowId,
+                checkMultiWindow = isStateOrWindows,
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to queue accessibility event", e)
         }
+    }
+
+    private fun inspectMultiWindowBypass(
+        eventPackageName: String,
+        activePackage: String?,
+    ): Boolean {
+        val visibleApps = LinkedHashSet<String>()
+        val rect = android.graphics.Rect()
+        runCatching {
+            val allWindows = this.windows ?: return false
+            for (win in allWindows) {
+                if (win.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                win.getBoundsInScreen(rect)
+                // Ignore tiny system/bubble helper surfaces
+                if (rect.width() < 200 || rect.height() < 200) continue
+                val pkg = win.root?.packageName?.toString() ?: continue
+                if (pkg == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE || pkg == "android") continue
+                visibleApps.add(pkg)
+            }
+        }
+        if (visibleApps.size <= 1) return false
+
+        val homeLaunchers = cachedHomeLaunchers.ifEmpty {
+            com.mindful.android.helpers.device.ImpSystemAppsHelper
+                .getHomeLauncherPackages(packageManager, this.packageName)
+                .also { cachedHomeLaunchers = it }
+        }
+        val nonHomeApps = visibleApps.filterNot { it in homeLaunchers }
+        if (nonHomeApps.size <= 1) return false
+
+        val mindfulInMultiWindow = this.packageName in nonHomeApps
+        val strictModeActive = isAnyStrictFocusActive()
+
+        // Always report non-focused visible floating/split app so MindfulTrackerService blocks restricted apps!
+        val secondaryApp = nonHomeApps.firstOrNull { it != activePackage && it != this.packageName }
+            ?: activePackage?.takeIf { it != this.packageName && it in nonHomeApps }
+            ?: eventPackageName.takeIf { it != this.packageName && it in nonHomeApps }
+        if (secondaryApp != null) {
+            trackingManager.forceReportApp(secondaryApp)
+        }
+
+        if (!mindfulInMultiWindow && !strictModeActive) return false
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastMultiWindowBlockElapsed < 650L) return true
+        lastMultiWindowBlockElapsed = now
+
+        val msg = if (mindfulInMultiWindow) {
+            "Split screen & floating windows are disabled for Mindful."
+        } else {
+            "Split screen & floating windows are blocked during focus mode."
+        }
+        metadataHandler.post {
+            if (!destroyed) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                if (strictModeActive) {
+                    val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+                        SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+                    val focusBlackout = studyConfig.focusBlackoutLauncherEnabled &&
+                        SharedPrefsHelper.isFocusSessionActive(this) &&
+                        !isOnPomodoroBreakFast()
+                    if (offlineEnforcing || focusBlackout) {
+                        val mode = if (offlineEnforcing) {
+                            com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
+                        } else {
+                            com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
+                        }
+                        com.mindful.android.utils.AppUtils.launchActivitySafely(
+                            this,
+                            com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
+                        )
+                    } else if (mindfulInMultiWindow) {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                }
+                Toast.makeText(this@MindfulAccessibilityService, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+        return true
     }
 
     private fun enqueueEvent(
@@ -265,13 +351,18 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         eventClassName: String?,
         eventSource: AccessibilityNodeInfo?,
         eventWindowId: Int? = null,
+        checkMultiWindow: Boolean = false,
     ) {
         if (destroyed || executorService.isShutdown) return
         try {
             executorService.submit {
                 try {
                     val root = rootInActiveWindow
-                    if (root == null || root.packageName?.toString() != eventPackageName) return@submit
+                    val activePkg = root?.packageName?.toString()
+                    if (checkMultiWindow && inspectMultiWindowBypass(eventPackageName, activePkg)) {
+                        return@submit
+                    }
+                    if (root == null || activePkg != eventPackageName) return@submit
                     val node = if (eventPackageName == REDDIT_PACKAGE) eventSource ?: root else root
                     processingTarget.set(EventTarget(eventPackageName, root.windowId))
                     if (eventPackageName !in studyYoutubePackages) studyContentManager.resetYoutubeMetadataRetries()

@@ -56,7 +56,19 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:resizeableActivity="false"
         tools:ignore="UnusedAttribute">
+
+        <!-- Tell Android 12L+/14+ tablets & Xiaomi HyperOS/MIUI not to force split-screen/freeform -->
+        <property
+            android:name="android.window.PROPERTY_COMPAT_ALLOW_RESIZEABLE_ACTIVITY_OVERRIDES"
+            android:value="false" />
+        <property
+            android:name="android.window.PROPERTY_COMPAT_ALLOW_USER_ASPECT_RATIO_OVERRIDE"
+            android:value="false" />
+        <meta-data
+            android:name="miui.multi_window"
+            android:value="false" />
 
         <activity
             android:name=".MainActivity"

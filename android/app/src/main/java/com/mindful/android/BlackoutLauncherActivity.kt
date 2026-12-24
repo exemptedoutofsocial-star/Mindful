@@ -89,6 +89,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     private var mode: String = MODE_OFFLINE
     private var isLockTaskActiveByUs = false
     private var pinRequestedOnce = false
+    private lateinit var multiWindowGuard: MultiWindowGuard
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -110,6 +111,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         setContentView(R.layout.activity_blackout_launcher)
+        multiWindowGuard = MultiWindowGuard(this)
 
         modeLabel = findViewById(R.id.blackout_mode_label)
         timerText = findViewById(R.id.blackout_timer_text)
@@ -151,12 +153,21 @@ class BlackoutLauncherActivity : AppCompatActivity() {
 
         handleIntent(intent)
         applyImmersiveFullscreen()
+        multiWindowGuard.sync()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
+    }
+
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (::multiWindowGuard.isInitialized) multiWindowGuard.sync(isInMultiWindowMode)
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -182,6 +193,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
+        if (::multiWindowGuard.isInitialized) multiWindowGuard.sync()
         applyImmersiveFullscreen()
         setBottomTouchShield(shouldShowBottomShield())
         populateDock()
@@ -207,6 +219,7 @@ class BlackoutLauncherActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isForeground = false
+        if (::multiWindowGuard.isInitialized) multiWindowGuard.dispose()
         setBottomTouchShield(false)
         super.onDestroy()
     }

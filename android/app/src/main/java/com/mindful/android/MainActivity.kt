@@ -25,6 +25,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterFragmentActivity() {
     private lateinit var fgMethodCallHandler: FgMethodCallHandler
     private lateinit var vpnPermissionLauncher: ActivityResultLauncher<Intent>
+    private lateinit var multiWindowGuard: MultiWindowGuard
 
     override fun onCreate(savedInstanceState: Bundle?) {
 
@@ -53,6 +54,8 @@ class MainActivity : FlutterFragmentActivity() {
         // Schedule midnight 12 task if already not scheduled
         scheduleMidnightResetTask(this, true)
         super.onCreate(savedInstanceState)
+        multiWindowGuard = MultiWindowGuard(this)
+        multiWindowGuard.sync()
     }
 
 
@@ -78,7 +81,16 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
     }
 
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (::multiWindowGuard.isInitialized) multiWindowGuard.sync(isInMultiWindowMode)
+    }
+
     override fun onDestroy() {
+        if (::multiWindowGuard.isInitialized) multiWindowGuard.dispose()
         fgMethodCallHandler.dispose()
         super.onDestroy()
     }
@@ -95,6 +107,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::multiWindowGuard.isInitialized) multiWindowGuard.sync()
         // Settings grants become effective when the user returns to Mindful.
         if (SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
             com.mindful.android.models.StudyConfig.fromJson(
