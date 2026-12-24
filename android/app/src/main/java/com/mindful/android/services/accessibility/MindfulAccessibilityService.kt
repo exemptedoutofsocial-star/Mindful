@@ -267,80 +267,67 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         }
     }
 
-    private fun inspectMultiWindowBypass(
-        eventPackageName: String,
-        activePackage: String?,
-    ): Boolean {
-        val visibleApps = LinkedHashSet<String>()
+    /**
+     * Only guards Mindful itself from being forced into a floating window or split screen.
+     * Leaves other apps' floating windows and split screens completely untouched.
+     */
+    private fun blockMindfulSelfMultiWindow(): Boolean {
         val rect = android.graphics.Rect()
+        var bestArea = 0L
+        var bestW = 0
+        var bestH = 0
+        var realW = 0
+        var realH = 0
         runCatching {
+            val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                realW = bounds.width()
+                realH = bounds.height()
+            } else {
+                val dm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                realW = dm.widthPixels
+                realH = dm.heightPixels
+            }
             val allWindows = this.windows ?: return false
             for (win in allWindows) {
                 if (win.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
-                win.getBoundsInScreen(rect)
-                // Ignore tiny system/bubble helper surfaces
-                if (rect.width() < 200 || rect.height() < 200) continue
                 val pkg = win.root?.packageName?.toString() ?: continue
-                if (pkg == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE || pkg == "android") continue
-                visibleApps.add(pkg)
+                if (pkg != this.packageName) continue
+                win.getBoundsInScreen(rect)
+                val w = rect.width()
+                val h = rect.height()
+                if (w < 100 || h < 100) continue
+                val area = w.toLong() * h.toLong()
+                if (area > bestArea) {
+                    bestArea = area
+                    bestW = w
+                    bestH = h
+                }
             }
         }
-        if (visibleApps.size <= 1) return false
-
-        val homeLaunchers = cachedHomeLaunchers.ifEmpty {
-            com.mindful.android.helpers.device.ImpSystemAppsHelper
-                .getHomeLauncherPackages(packageManager, this.packageName)
-                .also { cachedHomeLaunchers = it }
-        }
-        val nonHomeApps = visibleApps.filterNot { it in homeLaunchers }
-        if (nonHomeApps.size <= 1) return false
-
-        val mindfulInMultiWindow = this.packageName in nonHomeApps
-        val strictModeActive = isAnyStrictFocusActive()
-
-        // Always report non-focused visible floating/split app so MindfulTrackerService blocks restricted apps!
-        val secondaryApp = nonHomeApps.firstOrNull { it != activePackage && it != this.packageName }
-            ?: activePackage?.takeIf { it != this.packageName && it in nonHomeApps }
-            ?: eventPackageName.takeIf { it != this.packageName && it in nonHomeApps }
-        if (secondaryApp != null) {
-            trackingManager.forceReportApp(secondaryApp)
-        }
-
-        if (!mindfulInMultiWindow && !strictModeActive) return false
+        if (bestArea == 0L || realW <= 0 || realH <= 0) return false
+        val fullLong = maxOf(realW, realH)
+        val fullShort = minOf(realW, realH)
+        val winLong = maxOf(bestW, bestH)
+        val winShort = minOf(bestW, bestH)
+        val mindfulIsShrunk = winLong < fullLong * 0.85f || winShort < fullShort * 0.82f
+        if (!mindfulIsShrunk) return false
 
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastMultiWindowBlockElapsed < 650L) return true
         lastMultiWindowBlockElapsed = now
 
-        val msg = if (mindfulInMultiWindow) {
-            "Split screen & floating windows are disabled for Mindful."
-        } else {
-            "Split screen & floating windows are blocked during focus mode."
-        }
         metadataHandler.post {
             if (!destroyed) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
-                if (strictModeActive) {
-                    val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
-                        SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
-                    val focusBlackout = studyConfig.focusBlackoutLauncherEnabled &&
-                        SharedPrefsHelper.isFocusSessionActive(this) &&
-                        !isOnPomodoroBreakFast()
-                    if (offlineEnforcing || focusBlackout) {
-                        val mode = if (offlineEnforcing) {
-                            com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE
-                        } else {
-                            com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS
-                        }
-                        com.mindful.android.utils.AppUtils.launchActivitySafely(
-                            this,
-                            com.mindful.android.BlackoutLauncherActivity.createIntent(this, mode)
-                        )
-                    } else if (mindfulInMultiWindow) {
-                        performGlobalAction(GLOBAL_ACTION_HOME)
-                    }
-                }
-                Toast.makeText(this@MindfulAccessibilityService, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this@MindfulAccessibilityService,
+                    "Mindful only runs in fullscreen.",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
         return true
@@ -359,7 +346,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 try {
                     val root = rootInActiveWindow
                     val activePkg = root?.packageName?.toString()
-                    if (checkMultiWindow && inspectMultiWindowBypass(eventPackageName, activePkg)) {
+                    if (checkMultiWindow && blockMindfulSelfMultiWindow()) {
                         return@submit
                     }
                     if (root == null || activePkg != eventPackageName) return@submit

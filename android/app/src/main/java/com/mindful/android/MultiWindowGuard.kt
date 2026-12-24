@@ -44,7 +44,7 @@ class MultiWindowGuard(private val activity: Activity) {
         val pad = (24 * density).toInt()
 
         val message = TextView(activity).apply {
-            text = "Split screen & floating windows are disabled.\nExit split screen or close this floating window to continue."
+            text = "Mindful only runs in fullscreen.\nExit split screen or close this floating window to continue."
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER

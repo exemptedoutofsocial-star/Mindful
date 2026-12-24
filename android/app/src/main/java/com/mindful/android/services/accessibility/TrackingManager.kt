@@ -29,15 +29,6 @@ class TrackingManager(
         }
     }
 
-    /** Always reports a detected split-screen or floating-window package to the tracker. */
-    @WorkerThread
-    fun forceReportApp(packageName: String) {
-        if (packageName.isNotBlank() && packageName != SYSTEM_UI_PACKAGE) {
-            lastActiveApp = packageName
-            broadcastEvent(ACTION_NEW_APP_LAUNCHED, packageName)
-        }
-    }
-
 
     // Called when accessibility service is stopped
     fun startManualTracking() = broadcastEvent(ACTION_ACCESSIBILITY_INACTIVE)
