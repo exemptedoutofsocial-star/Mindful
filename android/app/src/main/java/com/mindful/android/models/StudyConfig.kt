@@ -41,6 +41,41 @@ data class StudyConfig(
     val morningAnkiDurationMins: Int = 15,
     val morningAnkiAllowlist: Set<String> = emptySet(),
 ) {
+    /** Evaluate policy changes natively; the Flutter controls are not a trust boundary. */
+    fun weakens(previous: StudyConfig): Boolean {
+        fun inChatWindow(config: StudyConfig, minute: Int): Boolean {
+            val start = config.chatWindowStartTod
+            val end = config.chatWindowEndTod
+            return when {
+                start == end -> true
+                start < end -> minute in start until end
+                else -> minute >= start || minute < end
+            }
+        }
+        return (previous.youtubeStudyEnabled && (!youtubeStudyEnabled ||
+                !previous.allowedYoutubeChannelIds.containsAll(allowedYoutubeChannelIds) ||
+                !previous.allowedYoutubeHandles.containsAll(allowedYoutubeHandles))) ||
+            (previous.chromeStudyAllowlistEnabled && (!chromeStudyAllowlistEnabled ||
+                !previous.chromeAllowedSites.containsAll(chromeAllowedSites) ||
+                (previous.chromeBlockUnreadableUrl && !chromeBlockUnreadableUrl))) ||
+            (previous.instagramDirectOnlyEnabled && (!instagramDirectOnlyEnabled ||
+                !instagramDirectPackages.containsAll(previous.instagramDirectPackages))) ||
+            (previous.scheduledChatEnabled && (!scheduledChatEnabled ||
+                !chatApps.containsAll(previous.chatApps) ||
+                (0 until 1440).any { inChatWindow(this, it) && !inChatWindow(previous, it) })) ||
+            (previous.hourlyChatLimitEnabled && (!hourlyChatLimitEnabled ||
+                !chatApps.containsAll(previous.chatApps) ||
+                hourlyChatLimitMins > previous.hourlyChatLimitMins)) ||
+            (previous.offlineLearningAutoDnd && !offlineLearningAutoDnd) ||
+            (previous.morningPlannerEnabled && (!morningPlannerEnabled ||
+                morningPlannerTod != previous.morningPlannerTod)) ||
+            (previous.morningAnkiMandatory && (!morningAnkiMandatory ||
+                !previous.morningAnkiAllowlist.containsAll(morningAnkiAllowlist) ||
+                ((previous.morningAnkiDeckId > 0 || previous.morningAnkiDeckName.isNotBlank()) &&
+                    (morningAnkiDeckId != previous.morningAnkiDeckId ||
+                        morningAnkiDeckName != previous.morningAnkiDeckName))))
+    }
+
     companion object {
         fun normalizeHandle(raw: String): String {
             val trimmed = raw.trim().lowercase(Locale.ROOT)
@@ -64,6 +99,17 @@ data class StudyConfig(
             return trimmed
         }
 
+        fun parseStudyHost(raw: String): String? {
+            val value = raw.trim()
+            if (value.isBlank() || value.any { it.isWhitespace() }) return null
+            val uri = runCatching {
+                java.net.URI(if (value.contains("://")) value else "https://$value")
+            }.getOrNull() ?: return null
+            if (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) return null
+            if (uri.userInfo != null) return null
+            return uri.host?.let { Utils.normalizeHost(it) }?.takeIf { it.isNotEmpty() }
+        }
+
         fun fromJson(json: String): StudyConfig {
             if (json.isBlank() || json == "{}") return StudyConfig()
             return runCatching {
@@ -85,16 +131,15 @@ data class StudyConfig(
                     youtubeStudyEnabled = obj.optBoolean("youtubeStudyEnabled", false),
                     allowedYoutubeChannelIds = rawChannelIds
                         .map { normalizeChannelId(it) }
-                        .filter { it.startsWith("UC") && it.length >= 20 }
+                        .filter { it.matches(Regex("UC[a-zA-Z0-9_-]{22}")) }
                         .toSet(),
                     allowedYoutubeHandles = rawHandles
                         .map { normalizeHandle(it) }
-                        .filter { it.length > 1 }
+                        .filter { it.matches(Regex("@[a-z0-9._-]{3,30}")) }
                         .toSet(),
                     chromeStudyAllowlistEnabled = obj.optBoolean("chromeStudyAllowlistEnabled", false),
                     chromeAllowedSites = rawChromeSites
-                        .map { Utils.normalizeHost(it) }
-                        .filter { it.isNotEmpty() }
+                        .mapNotNull { parseStudyHost(it) }
                         .toSet(),
                     chromeBlockUnreadableUrl = obj.optBoolean("chromeBlockUnreadableUrl", true),
                     instagramDirectOnlyEnabled = obj.optBoolean("instagramDirectOnlyEnabled", false),
@@ -103,13 +148,13 @@ data class StudyConfig(
                     chatApps = JsonUtils.parseStringSet(
                         obj.optJSONArray("chatApps")?.toString()
                     ),
-                    chatWindowStartTod = obj.optInt("chatWindowStartTod", 18 * 60),
-                    chatWindowEndTod = obj.optInt("chatWindowEndTod", 19 * 60),
+                    chatWindowStartTod = obj.optInt("chatWindowStartTod", 18 * 60).coerceIn(0, 1439),
+                    chatWindowEndTod = obj.optInt("chatWindowEndTod", 19 * 60).coerceIn(0, 1439),
                     hourlyChatLimitEnabled = obj.optBoolean("hourlyChatLimitEnabled", false),
                     hourlyChatLimitMins = obj.optInt("hourlyChatLimitMins", 10).coerceIn(1, 60),
                     offlineLearningAutoDnd = obj.optBoolean("offlineLearningAutoDnd", true),
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
-                    morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60),
+                    morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60).coerceIn(0, 1439),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),
                     morningAnkiDeckName = obj.optString("morningAnkiDeckName", ""),
                     morningAnkiDeckId = obj.optLong("morningAnkiDeckId", -1L),

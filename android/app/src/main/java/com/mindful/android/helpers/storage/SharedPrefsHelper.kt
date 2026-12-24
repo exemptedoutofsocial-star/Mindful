@@ -32,6 +32,8 @@ object SharedPrefsHelper {
     private const val PREF_KEY_NOTIFICATION_PERMISSION_COUNT = "notificationPermissionCount"
     private const val PREF_KEY_SHORTS_SCREEN_TIME = "shortsScreenTime"
     private const val PREF_KEY_DND_WAKE_LOCK = "dndWakeLock"
+    private const val PREF_KEY_DND_CHANGED = "dndChangedByMindful"
+    private const val PREF_KEY_DND_CLAIMS = "dndClaims"
     private const val PREF_KEY_EXCLUDED_APPS = "excludedApps"
 
     private var mListenablePrefs: SharedPreferences? = null
@@ -48,15 +50,19 @@ object SharedPrefsHelper {
     private const val PREF_KEY_OFFLINE_END_WALL = "offlineLearningEndWallMs"
     private const val PREF_KEY_OFFLINE_END_ELAPSED = "offlineLearningEndElapsedMs"
     private const val PREF_KEY_OFFLINE_ALLOWLIST = "offlineLearningAllowlist"
+    private const val PREF_KEY_OFFLINE_BOOT_COUNT = "offlineLearningBootCount"
     private const val PREF_KEY_CLOCK_SKEW_DETECTED = "clockSkewDetected"
     private const val PREF_KEY_ANKI_LOCK_DATE = "ankiUnlockedDateKey"
     private const val PREF_KEY_ANKI_LOCK_ACTIVE = "ankiLockActive"
+    private const val PREF_KEY_ANKI_LOCK_GENERATION = "ankiLockGeneration"
     private const val PREF_KEY_ANKI_LAST_DUE_COUNT = "ankiLastDueCount"
     private const val PREF_KEY_INVINCIBLE_ON = "invincibleModeOn"
     private const val PREF_KEY_INVINCIBLE_WINDOW_TOD = "invincibleWindowTod"
     private const val PREF_KEY_UNINSTALL_WINDOW_TOD = "uninstallWindowTod"
     private const val PREF_KEY_CLOCK_ANCHOR_WALL = "clockAnchorWallMs"
     private const val PREF_KEY_CLOCK_ANCHOR_ELAPSED = "clockAnchorElapsedMs"
+    private const val PREF_KEY_CLOCK_ANCHOR_BOOT = "clockAnchorBootCount"
+    private const val CLOCK_RECOVERY_MS = 24L * 60L * 60L * 1000L
     const val DEFAULT_DAILY_EMERGENCY_PASSES = 3
 
     private var mCrashLogPrefs: SharedPreferences? = null
@@ -151,6 +157,32 @@ object SharedPrefsHelper {
 
         // fetch it
         return DndWakeLock.values()[mUniquePrefs!!.getInt(PREF_KEY_DND_WAKE_LOCK, 0)]
+    }
+
+    // Old persisted locks cannot prove Mindful changed the user's original DND state.
+    fun getSetDndChangedByMindful(context: Context, changed: Boolean? = null): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        changed?.let { mUniquePrefs!!.edit().putBoolean(PREF_KEY_DND_CHANGED, it).apply() }
+        return mUniquePrefs!!.getBoolean(PREF_KEY_DND_CHANGED, false)
+    }
+
+    fun getDndClaims(context: Context): Set<DndWakeLock> {
+        checkAndInitializeUniquePrefs(context)
+        val saved = mUniquePrefs!!.getStringSet(PREF_KEY_DND_CLAIMS, null)
+        if (saved != null) return DndWakeLock.values().filter { it.name in saved }.toSet()
+        // A legacy lock alone cannot establish whether DND was enabled by Mindful.
+        return if (getSetDndChangedByMindful(context)) {
+            setOf(getSetDndWakeLock(context, null)) - DndWakeLock.NONE
+        } else emptySet()
+    }
+
+    fun setDndClaims(context: Context, claims: Set<DndWakeLock>, changed: Boolean) {
+        checkAndInitializeUniquePrefs(context)
+        mUniquePrefs!!.edit()
+            .putStringSet(PREF_KEY_DND_CLAIMS, claims.map { it.name }.toSet())
+            .putBoolean(PREF_KEY_DND_CHANGED, changed)
+            .putInt(PREF_KEY_DND_WAKE_LOCK, (claims.firstOrNull() ?: DndWakeLock.NONE).ordinal)
+            .apply()
     }
 
     /**
@@ -271,7 +303,7 @@ object SharedPrefsHelper {
     fun loadAppsLaunchCount(context: Context, todayKey: String): HashMap<String, Int> {
         checkAndInitializeUniquePrefs(context)
         val savedDate = mUniquePrefs!!.getString(PREF_KEY_LAUNCH_COUNTS_DATE, "")
-        if (savedDate != todayKey) {
+        if (savedDate != todayKey && (savedDate.isNullOrEmpty() || !isTimeTampered(context))) {
             mUniquePrefs!!.edit()
                 .putString(PREF_KEY_LAUNCH_COUNTS_DATE, todayKey)
                 .putString(PREF_KEY_LAUNCH_COUNTS_MAP, "{}")
@@ -295,8 +327,10 @@ object SharedPrefsHelper {
         checkAndInitializeUniquePrefs(context)
         val obj = JSONObject()
         counts.forEach { (k, v) -> obj.put(k, v) }
+        val savedDate = mUniquePrefs!!.getString(PREF_KEY_LAUNCH_COUNTS_DATE, "")
+        val countDate = if (!savedDate.isNullOrEmpty() && isTimeTampered(context)) savedDate else todayKey
         mUniquePrefs!!.edit()
-            .putString(PREF_KEY_LAUNCH_COUNTS_DATE, todayKey)
+            .putString(PREF_KEY_LAUNCH_COUNTS_DATE, countDate)
             .putString(PREF_KEY_LAUNCH_COUNTS_MAP, obj.toString())
             .apply()
     }
@@ -307,7 +341,7 @@ object SharedPrefsHelper {
         checkAndInitializeUniquePrefs(context)
         val savedDate = mUniquePrefs!!.getString(PREF_KEY_EMERGENCY_DATE, "")
         // Prevent clock-forward/backward reset abuse if skew was flagged
-        val skewFlag = mUniquePrefs!!.getBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, false)
+        val skewFlag = isTimeTampered(context)
         if (savedDate != todayKey && !skewFlag) {
             mUniquePrefs!!.edit()
                 .putString(PREF_KEY_EMERGENCY_DATE, todayKey)
@@ -318,6 +352,7 @@ object SharedPrefsHelper {
         return mUniquePrefs!!.getInt(PREF_KEY_EMERGENCY_LEFT, DEFAULT_DAILY_EMERGENCY_PASSES)
     }
 
+    @Synchronized
     fun consumeEmergencyPass(context: Context, todayKey: String): Boolean {
         val left = getEmergencyPassesLeft(context, todayKey)
         if (left <= 0) return false
@@ -328,9 +363,12 @@ object SharedPrefsHelper {
         return true
     }
 
+    @Synchronized
     fun setClockSkewDetected(context: Context, detected: Boolean) {
         checkAndInitializeUniquePrefs(context)
         mUniquePrefs!!.edit().putBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, detected).apply()
+        // Recovery is measured from actual elapsed time, never a movable midnight.
+        if (detected) recordClockAnchor(context)
     }
 
     fun isClockSkewDetected(context: Context): Boolean {
@@ -340,6 +378,7 @@ object SharedPrefsHelper {
 
     // ==================== STUDY FEATURES & POMODORO ====================
 
+    @Synchronized
     fun getSetStudyConfigJson(context: Context, json: String?): String {
         checkAndInitializeListenablePrefs(context)
         if (json == null) {
@@ -372,6 +411,7 @@ object SharedPrefsHelper {
         mUniquePrefs!!.edit()
             .putLong(PREF_KEY_OFFLINE_END_WALL, endWallMs)
             .putLong(PREF_KEY_OFFLINE_END_ELAPSED, endElapsedMs)
+            .putInt(PREF_KEY_OFFLINE_BOOT_COUNT, getBootCount(context))
             .putString(PREF_KEY_OFFLINE_ALLOWLIST, arr.toString())
             .apply()
     }
@@ -394,6 +434,29 @@ object SharedPrefsHelper {
         return mUniquePrefs!!.getLong(PREF_KEY_OFFLINE_END_ELAPSED, 0L)
     }
 
+    fun getOfflineLearningRemainingMs(context: Context): Long {
+        val endElapsed = getOfflineLearningEndElapsedMs(context)
+        val endWall = getOfflineLearningEndWallMs(context)
+        val storedBoot = mUniquePrefs!!.getInt(PREF_KEY_OFFLINE_BOOT_COUNT, -1)
+        val currentBoot = getBootCount(context)
+        val sameBoot = storedBoot == -1 || currentBoot == -1 || storedBoot == currentBoot
+        return when {
+            endElapsed > 0L && sameBoot -> (endElapsed - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            endWall > 0L -> (endWall - System.currentTimeMillis()).coerceAtLeast(0L)
+            else -> 0L
+        }
+    }
+
+    private fun getBootCount(context: Context): Int = runCatching {
+        android.provider.Settings.Global.getInt(context.contentResolver, "boot_count", -1)
+    }.getOrDefault(-1)
+
+    fun getSetPomodoroFocusSessionJson(context: Context, json: String? = null): String {
+        checkAndInitializeUniquePrefs(context)
+        json?.let { mUniquePrefs!!.edit().putString("pomodoroFocusSessionJson", it).apply() }
+        return mUniquePrefs!!.getString("pomodoroFocusSessionJson", "") ?: ""
+    }
+
     fun getOfflineLearningAllowlist(context: Context): Set<String> {
         checkAndInitializeUniquePrefs(context)
         return JsonUtils.parseStringSet(
@@ -403,9 +466,57 @@ object SharedPrefsHelper {
 
     // ==================== MORNING PLANNER & ANKI LOCK ====================
 
+    @Synchronized
     fun setMorningAnkiLockActive(context: Context, active: Boolean) {
         checkAndInitializeUniquePrefs(context)
-        mUniquePrefs!!.edit().putBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, active).apply()
+        val prefs = mUniquePrefs!!
+        prefs.edit().putBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, active)
+            .putLong(PREF_KEY_ANKI_LOCK_GENERATION, prefs.getLong(PREF_KEY_ANKI_LOCK_GENERATION, 0L) + 1L)
+            .apply()
+    }
+
+    fun getMorningAnkiLockGeneration(context: Context): Long {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getLong(PREF_KEY_ANKI_LOCK_GENERATION, 0L)
+    }
+
+    /** Apply a provider result only to the same configured gate that was queried. */
+    @Synchronized
+    fun applyMorningAnkiDueCount(
+        context: Context, generation: Long, configJson: String, due: Int, todayKey: String,
+    ): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        val prefs = mUniquePrefs!!
+        if (prefs.getLong(PREF_KEY_ANKI_LOCK_GENERATION, 0L) != generation ||
+            getSetStudyConfigJson(context, null) != configJson) return false
+        val completed = due == 0 && prefs.getBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, false)
+        val edit = prefs.edit().putInt(PREF_KEY_ANKI_LAST_DUE_COUNT, due)
+        if (completed) {
+            edit.putString(PREF_KEY_ANKI_LOCK_DATE, todayKey)
+                .putBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, false)
+                .putLong(PREF_KEY_ANKI_LOCK_GENERATION, generation + 1L)
+        }
+        edit.apply()
+        return completed
+    }
+
+    /** A scheduled planner query must not re-arm a gate that was turned off while querying. */
+    @Synchronized
+    fun applyScheduledMorningAnkiDueCount(
+        context: Context, generation: Long, configJson: String, due: Int, todayKey: String,
+    ): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        val prefs = mUniquePrefs!!
+        if (prefs.getLong(PREF_KEY_ANKI_LOCK_GENERATION, 0L) != generation ||
+            getSetStudyConfigJson(context, null) != configJson) return false
+        val edit = prefs.edit().putInt(PREF_KEY_ANKI_LAST_DUE_COUNT, due)
+        if (due >= 0) {
+            edit.putBoolean(PREF_KEY_ANKI_LOCK_ACTIVE, due > 0)
+                .putString(PREF_KEY_ANKI_LOCK_DATE, if (due == 0) todayKey else "")
+                .putLong(PREF_KEY_ANKI_LOCK_GENERATION, generation + 1L)
+        }
+        edit.apply()
+        return true
     }
 
     fun isMorningAnkiLockActive(context: Context): Boolean {
@@ -446,13 +557,34 @@ object SharedPrefsHelper {
 
     fun setInvincibleMode(context: Context, isOn: Boolean, windowStartTod: Int) {
         checkAndInitializeUniquePrefs(context)
+        val wasOn = isInvincibleModeOn(context)
         mUniquePrefs!!.edit()
             .putBoolean(PREF_KEY_INVINCIBLE_ON, isOn)
             .putInt(PREF_KEY_INVINCIBLE_WINDOW_TOD, windowStartTod)
             .apply()
-        if (isAutoTimeEnabled(context)) {
+        if (isOn && !wasOn && isAutoTimeEnabled(context)) {
             recordClockAnchor(context)
         }
+    }
+
+    fun getInvincibleWindowTod(context: Context): Int {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getInt(PREF_KEY_INVINCIBLE_WINDOW_TOD, 0)
+    }
+
+    fun getUninstallWindowTod(context: Context): Int {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.getInt(PREF_KEY_UNINSTALL_WINDOW_TOD, 0)
+    }
+
+    fun hasStoredUninstallWindow(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.contains(PREF_KEY_UNINSTALL_WINDOW_TOD)
+    }
+
+    fun hasStoredInvincibleMode(context: Context): Boolean {
+        checkAndInitializeUniquePrefs(context)
+        return mUniquePrefs!!.contains(PREF_KEY_INVINCIBLE_ON)
     }
 
     fun isInvincibleModeOn(context: Context): Boolean {
@@ -472,6 +604,7 @@ object SharedPrefsHelper {
         mUniquePrefs!!.edit()
             .putLong(PREF_KEY_CLOCK_ANCHOR_WALL, System.currentTimeMillis())
             .putLong(PREF_KEY_CLOCK_ANCHOR_ELAPSED, android.os.SystemClock.elapsedRealtime())
+            .putInt(PREF_KEY_CLOCK_ANCHOR_BOOT, getBootCount(context))
             .apply()
     }
 
@@ -491,21 +624,41 @@ object SharedPrefsHelper {
      * 2. Disabled automatic network time (`AUTO_TIME == 0`)
      * 3. Monotonic elapsedRealtime vs wall-clock drift (> 2 minutes)
      */
+    @Synchronized
     fun isTimeTampered(context: Context): Boolean {
         checkAndInitializeUniquePrefs(context)
-        if (mUniquePrefs!!.getBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, false)) return true
-        if (!isAutoTimeEnabled(context)) return true
+        val flagged = mUniquePrefs!!.getBoolean(PREF_KEY_CLOCK_SKEW_DETECTED, false)
+        if (!isAutoTimeEnabled(context)) {
+            if (!flagged) setClockSkewDetected(context, true)
+            // Time spent with automatic time disabled must not count towards recovery.
+            if (mUniquePrefs!!.getLong(PREF_KEY_CLOCK_ANCHOR_ELAPSED, 0L) != 0L) {
+                mUniquePrefs!!.edit().putLong(PREF_KEY_CLOCK_ANCHOR_ELAPSED, 0L).apply()
+            }
+            return true
+        }
 
         val anchorWall = mUniquePrefs!!.getLong(PREF_KEY_CLOCK_ANCHOR_WALL, 0L)
         val anchorElapsed = mUniquePrefs!!.getLong(PREF_KEY_CLOCK_ANCHOR_ELAPSED, 0L)
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        if (anchorWall > 0L && anchorElapsed > 0L && nowElapsed >= anchorElapsed) {
+        val anchorBoot = mUniquePrefs!!.getInt(PREF_KEY_CLOCK_ANCHOR_BOOT, -1)
+        val currentBoot = getBootCount(context)
+        val sameBoot = anchorBoot < 0 || currentBoot < 0 || anchorBoot == currentBoot
+        if (anchorWall > 0L && anchorElapsed > 0L && nowElapsed >= anchorElapsed && sameBoot) {
             val wallDelta = System.currentTimeMillis() - anchorWall
             val elapsedDelta = nowElapsed - anchorElapsed
             if (kotlin.math.abs(wallDelta - elapsedDelta) > 120_000L) {
                 setClockSkewDetected(context, true)
                 return true
             }
+            if (flagged) {
+                if (elapsedDelta < CLOCK_RECOVERY_MS) return true
+                // Automatic time remained stable for one full monotonic day.
+                setClockSkewDetected(context, false)
+                recordClockAnchor(context)
+            }
+        } else {
+            recordClockAnchor(context)
+            if (flagged) return true
         }
         return false
     }
@@ -523,7 +676,7 @@ object SharedPrefsHelper {
 
     fun isUninstallWindowAllowedNow(context: Context): Boolean {
         checkAndInitializeUniquePrefs(context)
-        if (isTimeTampered(context)) return false
+        if (!hasStoredUninstallWindow(context) || isTimeTampered(context)) return false
         val startTod = mUniquePrefs!!.getInt(PREF_KEY_UNINSTALL_WINDOW_TOD, 0)
         val endTod = (startTod + 10) % (24 * 60)
         return !com.mindful.android.utils.DateTimeUtils.isTimeOutsideTODs(startTod, endTod)

@@ -34,9 +34,37 @@ object ScreenUsageHelper {
         usageStatsManager: UsageStatsManager,
         start: Long,
         end: Long,
+    ): Map<String, Long> = fetchUsageMillisForInterval(usageStatsManager, start, end)
+        .mapValues { (_, millis) -> millis / 1000L }
+        .filterValues { it > 0L }
+
+    /** Keep millisecond precision for live hourly enforcement. */
+    fun fetchUsageMillisForInterval(
+        usageStatsManager: UsageStatsManager,
+        start: Long,
+        end: Long,
     ): Map<String, Long> {
-        val usageMap = mutableMapOf<String, Long>()
-        val lastResumedEvents = mutableMapOf<String, UsageEvents.Event>()
+        val intervals = mutableMapOf<String, MutableList<Pair<Long, Long>>>()
+        val resumedPackages = mutableMapOf<String, String>()
+        val countingSince = mutableMapOf<String, Long>()
+        var screenInteractive = true
+        var keyguardVisible = false
+        fun addInterval(packageName: String, resumed: Long, stopped: Long) {
+            val from = maxOf(start, resumed)
+            val until = minOf(end, stopped)
+            if (until > from) intervals.getOrPut(packageName) { mutableListOf() }.add(from to until)
+        }
+        fun stopCounting(timestamp: Long) {
+            countingSince.forEach { (key, resumed) ->
+                resumedPackages[key]?.let { addInterval(it, resumed, timestamp) }
+            }
+            countingSince.clear()
+        }
+        fun resumeCounting(timestamp: Long) {
+            if (screenInteractive && !keyguardVisible) {
+                resumedPackages.keys.forEach { countingSince.getOrPut(it) { timestamp } }
+            }
+        }
         runCatching {
             // Load 3 hour earlier events for granularity
             val usageEvents = usageStatsManager.queryEvents(start - (3 * 60 * 60 * 1000), end)
@@ -46,43 +74,71 @@ object ScreenUsageHelper {
                 val event = UsageEvents.Event()
                 usageEvents.getNextEvent(event)
 
-                val packageName = event.packageName
                 val currentTimeStamp = event.timeStamp
-                val eventKey = packageName + event.className
+                // Some OEMs keep the foreground Activity resumed while the screen
+                // is off or the keyguard is showing. Don't charge that idle time.
+                when (event.eventType) {
+                    UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
+                        screenInteractive = false
+                        stopCounting(currentTimeStamp)
+                        continue
+                    }
+                    UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                        screenInteractive = true
+                        resumeCounting(currentTimeStamp)
+                        continue
+                    }
+                    UsageEvents.Event.KEYGUARD_SHOWN -> {
+                        keyguardVisible = true
+                        stopCounting(currentTimeStamp)
+                        continue
+                    }
+                    UsageEvents.Event.KEYGUARD_HIDDEN -> {
+                        keyguardVisible = false
+                        resumeCounting(currentTimeStamp)
+                        continue
+                    }
+                    UsageEvents.Event.DEVICE_SHUTDOWN -> {
+                        stopCounting(currentTimeStamp)
+                        resumedPackages.clear()
+                        keyguardVisible = false
+                        screenInteractive = true
+                        continue
+                    }
+                }
+                val packageName = event.packageName ?: continue
+                val eventKey = "$packageName/${event.className}"
 
                 when (event.eventType) {
-                    UsageEvents.Event.ACTIVITY_RESUMED -> lastResumedEvents[eventKey] = event
+                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        resumedPackages[eventKey] = packageName
+                        if (screenInteractive && !keyguardVisible) countingSince.getOrPut(eventKey) { currentTimeStamp }
+                    }
                     UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED -> {
                         // If any resume event for the key
-                        lastResumedEvents.remove(eventKey)?.let { lastResumedEvent ->
-                            /// If app is paused or stopped after the start
-                            if (currentTimeStamp > start) {
-                                // MaxOf guarantee that the resume event is after the start
-                                val resumeTimeStamp = maxOf(lastResumedEvent.timeStamp, start)
-                                usageMap[packageName] = usageMap.getOrDefault(
-                                    packageName,
-                                    0L
-                                ) + (currentTimeStamp - resumeTimeStamp)
-                            }
-                        }
+                        countingSince.remove(eventKey)?.let { addInterval(packageName, it, currentTimeStamp) }
+                        resumedPackages.remove(eventKey)
                     }
 
                     else -> {}
                 }
             }
-        }
+        }.onFailure { android.util.Log.w("Mindful.ScreenUsage", "Usage event query failed", it) }
 
-        // App is started but didn't stopped before end
-        lastResumedEvents.values
-            .maxByOrNull { it.timeStamp }
-            ?.let { event ->
-                val packageName = event.packageName
-                val usageTime = usageMap.getOrDefault(packageName, 0L)
-                usageMap[packageName] = usageTime + (end - event.timeStamp)
+        // Multiple apps can remain resumed in split-screen; count each one, and
+        // merge overlapping activities of the same package to avoid double charging.
+        stopCounting(end)
+
+        return intervals
+            .mapValues { (_, ranges) ->
+                var total = 0L
+                var coveredUntil = start
+                ranges.sortedBy { it.first }.forEach { (from, until) ->
+                    total += (until - maxOf(from, coveredUntil)).coerceAtLeast(0L)
+                    coveredUntil = maxOf(coveredUntil, until)
+                }
+                total
             }
-
-        return usageMap
-            .mapValues { it.value / 1000 }  // Convert ms to seconds
             .filterValues { it > 0L }       // Only keep entries with usage
     }
 

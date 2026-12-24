@@ -78,6 +78,32 @@ class MainActivity : FlutterFragmentActivity() {
         super.onDestroy()
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == com.mindful.android.helpers.device.AnkiHelper.PERMISSION_REQUEST_CODE) {
+            android.util.Log.d(TAG, "Anki runtime permission granted=" +
+                com.mindful.android.helpers.device.AnkiHelper.hasAnkiPermission(this))
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Settings grants become effective when the user returns to Mindful.
+        if (SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            com.mindful.android.models.StudyConfig.fromJson(
+                SharedPrefsHelper.getSetStudyConfigJson(this, null)
+            ).offlineLearningAutoDnd &&
+            com.mindful.android.helpers.device.PermissionsHelper.getAndAskDndPermission(this, false)
+        ) {
+            NotificationHelper.toggleDnd(this, com.mindful.android.enums.DndWakeLock.OFFLINE_LEARNING, true)
+        } else if (SharedPrefsHelper.getOfflineLearningRemainingMs(this) <= 0L) {
+            // Retry cleanup if DND access was revoked at the original expiry.
+            NotificationHelper.toggleDnd(this, com.mindful.android.enums.DndWakeLock.OFFLINE_LEARNING, false)
+        }
+    }
+
     companion object {
         private const val TAG = "Mindful.MainActivity"
     }

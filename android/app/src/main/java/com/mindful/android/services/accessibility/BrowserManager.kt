@@ -41,13 +41,18 @@ class BrowserManager(
         val isIncognito = isIncognitoWindow(node, packageName)
         val isOmniboxOpen = runCatching {
             node.findAccessibilityNodeInfosByViewId("$packageName:id/omnibox_suggestions_dropdown")
-                .isNotEmpty()
+                .isNotEmpty() ||
+                node.findAccessibilityNodeInfosByViewId("$packageName:id/url_bar")
+                    .any { it.isFocused && it.isEditable }
         }.getOrDefault(false)
         var url = extractBrowserUrl(node, packageName)
+        val isChromeNewTab = packageName == "com.android.chrome" &&
+            node.findAccessibilityNodeInfosByViewId("$packageName:id/new_tab_page")
+                .any { it.isVisibleToUser }
 
         // Chrome Study Allowlist runs BEFORE returning on blank/unreadable URLs
         // Skip blocking while the user is actively typing in the omnibox suggestions dropdown
-        if (!isOmniboxOpen &&
+        if ((isIncognito || (!isOmniboxOpen && !isChromeNewTab)) &&
             studyContentManager.checkChromeStudyAllowlist(
                 extractedUrl = url,
                 isIncognito = isIncognito,

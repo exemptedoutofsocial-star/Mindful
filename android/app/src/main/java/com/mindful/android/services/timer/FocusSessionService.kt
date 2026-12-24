@@ -14,7 +14,9 @@ package com.mindful.android.services.timer
 import android.app.Service
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.service.quicksettings.TileService
 import android.util.Log
 import com.mindful.android.AppConstants.FOCUS_SESSION_SERVICE_NOTIFICATION_ID
@@ -26,11 +28,13 @@ import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.device.NotificationHelper.FOCUS_CHANNEL_ID
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.models.FocusSession
+import com.mindful.android.models.PomodoroState
 import com.mindful.android.services.accessibility.MindfulAccessibilityService
 import com.mindful.android.services.quickTiles.FocusQuickTileService
 import com.mindful.android.services.tracking.MindfulTrackerService
 import com.mindful.android.utils.AppUtils
 import com.mindful.android.utils.DateTimeUtils
+import com.mindful.android.utils.ThreadUtils
 import java.util.Calendar
 import kotlin.math.max
 
@@ -41,6 +45,10 @@ class FocusSessionService : Service() {
 
 
     private var session: FocusSession? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val abandonUnboundStart = Runnable { if (session == null) stopSelf() }
+    @Volatile private var isPomodoroSession = false
+    @Volatile private var lastBreakState = false
 
     override fun onCreate() {
         mTrackerServiceConn = SafeServiceConnection(
@@ -52,7 +60,36 @@ class FocusSessionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ServiceBinder.ACTION_START_MINDFUL_SERVICE) {
+            // startForegroundService() must receive a notification even if the bind
+            // callback is delayed or the caller disappears before sending a session.
+            if (session == null) {
+                try {
+                    startForeground(
+                        FOCUS_SESSION_SERVICE_NOTIFICATION_ID,
+                        NotificationHelper.buildFgServiceNotification(this, getString(R.string.focus_session_notification_title))
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Unable to promote Focus service", e)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                handler.removeCallbacks(abandonUnboundStart)
+                handler.postDelayed(abandonUnboundStart, 5_000L)
+            }
             return START_STICKY
+        }
+        if (intent == null) {
+            val saved = runCatching {
+                FocusSession.fromJson(SharedPrefsHelper.getSetPomodoroFocusSessionJson(this))
+            }.getOrNull()
+            val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+            if (saved != null && pomodoro != null && pomodoro.matchesFocusSession(saved) &&
+                pomodoro.reconcile(System.currentTimeMillis()).isRunning
+            ) {
+                startFocusSession(saved)
+                return START_STICKY
+            }
+            SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, "")
         }
 
         stopSelf()
@@ -65,13 +102,26 @@ class FocusSessionService : Service() {
      * and handles DND mode if needed.
      */
     fun startFocusSession(focusSession: FocusSession) {
+        if (session != null) {
+            updateFocusSession(focusSession)
+            return
+        }
+        handler.removeCallbacks(abandonUnboundStart)
         try {
-            if (focusSession.distractingApps.isEmpty()) {
+            val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+            val linkedPomodoro = pomodoro?.matchesFocusSession(focusSession) == true
+            if (focusSession.distractingApps.isEmpty() && !linkedPomodoro) {
                 stopSelf()
                 return
             }
 
             session = focusSession
+            isPomodoroSession = linkedPomodoro
+            if (isPomodoroSession) {
+                SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, focusSession.toJson())
+            }
+            lastBreakState = isPomodoroSession &&
+                pomodoro?.reconcile(System.currentTimeMillis())?.phase == "breakTime"
             initializeSessionTimer(focusSession)
 
             startForeground(
@@ -80,12 +130,14 @@ class FocusSessionService : Service() {
             )
 
             /// Start and bind tracking service
-            MindfulAccessibilityService.isFocusWorkPhaseActive = true
+            MindfulAccessibilityService.isFocusWorkPhaseActive = !lastBreakState
             mTrackerServiceConn.setOnConnectedCallback { service: MindfulTrackerService ->
-                service.getRestrictionManager.setFocusOnBreak(false)
+                val current = session ?: return@setOnConnectedCallback
+                service.getRestrictionManager.setFocusOnBreak(lastBreakState)
                 service.getRestrictionManager.updateFocusedApps(
-                    focusSession.distractingApps
+                    current.distractingApps
                 )
+                service.getLaunchTrackingManager.reInvokeLastLaunchEvent()
             }
             mTrackerServiceConn.startAndBind()
 
@@ -141,6 +193,15 @@ class FocusSessionService : Service() {
             notificationId = FOCUS_SESSION_SERVICE_NOTIFICATION_ID,
             notificationChannelId = FOCUS_CHANNEL_ID,
             onTicked = { remainingTime ->
+                // The Android timer advances breaks even if Flutter is backgrounded.
+                if (isPomodoroSession) {
+                    val current = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+                        ?.reconcile(System.currentTimeMillis())
+                    val onBreak = current?.phase == "breakTime"
+                    if (onBreak != lastBreakState) {
+                        ThreadUtils.runOnMainThread { setPomodoroBreak(onBreak) }
+                    }
+                }
                 getString(
                     if (isFiniteSession) R.string.focus_session_notification_info
                     else R.string.focus_session_infinite_notification_info,
@@ -148,17 +209,38 @@ class FocusSessionService : Service() {
                 )
             },
             onFinished = { getString(R.string.focus_session_success_notification_info) },
-            onDispose = { stopSelf() },
+            onDispose = {
+                ThreadUtils.runOnMainThread {
+                    releaseSessionRestrictions()
+                    stopSelf()
+                }
+            },
         )
     }
 
 
-    fun updateFocusSession(session: FocusSession) {
+    fun updateFocusSession(session: FocusSession): Boolean {
+        val current = this.session
+        if (current == null) {
+            startFocusSession(session)
+            return true
+        }
+        if (isPomodoroSession && (session.startTimeMsEpoch != current.startTimeMsEpoch ||
+                session.durationSecs != current.durationSecs ||
+                (SharedPrefsHelper.isInvincibleModeRestrictingNow(this) &&
+                    !session.distractingApps.containsAll(current.distractingApps)))) return false
+        val updated = current.copy(distractingApps = session.distractingApps)
+        this.session = updated
+        if (isPomodoroSession) {
+            SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, updated.toJson())
+        }
         mTrackerServiceConn.service?.getRestrictionManager?.updateFocusedApps(session.distractingApps)
+        mTrackerServiceConn.service?.getLaunchTrackingManager?.reInvokeLastLaunchEvent()
         Log.d(
             TAG,
             "updateDistractingApps: Focus session's distracting app's list updated successfully"
         )
+        return true
     }
 
     /**
@@ -166,6 +248,8 @@ class FocusSessionService : Service() {
      * while preserving independent daily limits, launch limits, bedtime, and offline lockout.
      */
     fun setPomodoroBreak(onBreak: Boolean) {
+        if (!isPomodoroSession || lastBreakState == onBreak) return
+        lastBreakState = onBreak
         MindfulAccessibilityService.isFocusWorkPhaseActive = !onBreak
         mTrackerServiceConn.service?.let { tracker ->
             tracker.getRestrictionManager.setFocusOnBreak(onBreak)
@@ -176,10 +260,11 @@ class FocusSessionService : Service() {
 
 
     fun giveUpOrStopFocusSession(isTheSessionSuccessful: Boolean) {
-        if (session?.toggleDnd == true) {
-            NotificationHelper.toggleDnd(this, DndWakeLock.FOCUS_MODE, false)
+        releaseSessionRestrictions()
+        if (!::mNotificationTimer.isInitialized) {
+            stopSelf()
+            return
         }
-
         mNotificationTimer.forceDisposeTimer(
             getString(
                 if (isTheSessionSuccessful) R.string.focus_session_success_notification_info
@@ -189,10 +274,24 @@ class FocusSessionService : Service() {
     }
 
 
-    override fun onDestroy() {
+    private fun releaseSessionRestrictions() {
+        if (isPomodoroSession) SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, "")
+        // Also release a persisted claim after process death, even if no session was restored.
+        NotificationHelper.toggleDnd(this, DndWakeLock.FOCUS_MODE, false)
+        session = null
+        isPomodoroSession = false
         MindfulAccessibilityService.isFocusWorkPhaseActive = false
-        mTrackerServiceConn.service?.getRestrictionManager?.setFocusOnBreak(false)
-        mTrackerServiceConn.service?.getRestrictionManager?.updateFocusedApps(null)
+        mTrackerServiceConn.service?.let { tracker ->
+            tracker.getRestrictionManager.setFocusOnBreak(false)
+            tracker.getRestrictionManager.updateFocusedApps(null)
+            tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()
+        }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (::mNotificationTimer.isInitialized) mNotificationTimer.cancelTimer()
+        releaseSessionRestrictions()
         mTrackerServiceConn.unBindService()
         stopForeground(STOP_FOREGROUND_REMOVE)
         Log.d(TAG, "onDestroy: FOCUS service destroyed successfully")

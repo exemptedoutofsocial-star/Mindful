@@ -29,6 +29,13 @@ data class FocusSession(
     val distractingApps: Set<String> = emptySet(),
 
     ) {
+    fun toJson(): String = JSONObject()
+        .put("toggleDnd", toggleDnd)
+        .put("startTimeMsEpoch", startTimeMsEpoch)
+        .put("durationSeconds", durationSecs)
+        .put("distractingApps", org.json.JSONArray(distractingApps))
+        .toString()
+
     companion object {
         /**
          * Constructs a [FocusSession] from a JSON string.

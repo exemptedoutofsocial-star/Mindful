@@ -52,6 +52,23 @@ class DeviceBootReceiver : BroadcastReceiver() {
                     // Reschedule midnight reset task and morning planner
                     AlarmTasksSchedulingHelper.scheduleMidnightResetTask(context, false)
                     AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
+                    if (SharedPrefsHelper.getOfflineLearningEndWallMs(context) > 0L) {
+                        val remaining = SharedPrefsHelper.getOfflineLearningRemainingMs(context)
+                        if (remaining > 0L) {
+                            SharedPrefsHelper.setOfflineLearningLockout(
+                                context,
+                                SharedPrefsHelper.getOfflineLearningEndWallMs(context),
+                                android.os.SystemClock.elapsedRealtime() + remaining,
+                                SharedPrefsHelper.getOfflineLearningAllowlist(context),
+                            )
+                            runCatching {
+                                androidx.core.content.ContextCompat.startForegroundService(context,
+                                    Intent(context, com.mindful.android.services.tracking.MindfulTrackerService::class.java)
+                                        .setAction(com.mindful.android.generics.ServiceBinder.ACTION_START_MINDFUL_SERVICE))
+                            }.onFailure { Log.w(TAG, "Could not restart Offline Learning tracker", it) }
+                        }
+                        com.mindful.android.receivers.alarm.OfflineLearningExpiryReceiver.schedule(context)
+                    }
 
                     // Queue a one-time work request to execute BootWorker tasks
                     WorkManager.getInstance(context).enqueueUniqueWork(

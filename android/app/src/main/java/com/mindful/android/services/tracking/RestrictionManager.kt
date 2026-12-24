@@ -6,10 +6,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.mindful.android.AppConstants
-import com.mindful.android.enums.DndWakeLock
 import com.mindful.android.enums.RestrictionType
-import com.mindful.android.helpers.device.AnkiHelper
-import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.helpers.usages.ScreenUsageHelper
 import com.mindful.android.models.AppRestriction
@@ -17,6 +14,8 @@ import com.mindful.android.models.RestrictionGroup
 import com.mindful.android.models.RestrictionState
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.utils.DateTimeUtils
+import java.util.concurrent.ConcurrentHashMap
+import java.util.Calendar
 
 class RestrictionManager(
     private val context: Context,
@@ -31,37 +30,119 @@ class RestrictionManager(
                 && appsRestrictions.isEmpty()
                 && restrictionGroups.isEmpty()
                 && !isOfflineLearningActive()
-                && !isMorningAnkiLocked()
+                && !hasActiveMorningAnkiGate()
                 && !isScheduledChatActive()
+                && !(studyConfig.hourlyChatLimitEnabled && studyConfig.chatApps.isNotEmpty())
 
     // Restrictions
-    private var appsRestrictions = HashMap<String, AppRestriction>()
-    private var restrictionGroups = HashMap<Int, RestrictionGroup>()
+    @Volatile private var appsRestrictions = HashMap<String, AppRestriction>()
+    @Volatile private var restrictionGroups = HashMap<Int, RestrictionGroup>()
 
     // Focus & Break
-    private var focusedApps = setOf<String>()
-    private var isFocusOnBreak = false
-    private var bedtimeApps = setOf<String>()
+    @Volatile private var focusedApps = setOf<String>()
+    @Volatile private var isFocusOnBreak = false
+    @Volatile private var bedtimeApps = setOf<String>()
 
     // Study config (chat windows, morning Anki, etc.)
+    @Volatile
     private var studyConfig = StudyConfig.fromJson(
         SharedPrefsHelper.getSetStudyConfigJson(context, null)
     )
 
     // Persistent launch-count cache (date-keyed so service restarts don't reset it)
     private var launchCountDateKey = DateTimeUtils.todayDateKey()
-    private val appsLaunchCount: HashMap<String, Int> =
-        SharedPrefsHelper.loadAppsLaunchCount(context, launchCountDateKey)
-    val getAppsLaunchCount: HashMap<String, Int> get() = appsLaunchCount
+    private val appsLaunchCount = ConcurrentHashMap(SharedPrefsHelper.loadAppsLaunchCount(context, launchCountDateKey))
+    val getAppsLaunchCount: HashMap<String, Int> get() = HashMap(appsLaunchCount)
 
-    private val alreadyRestrictedApps = HashMap<String, RestrictionState>(0)
-    private val alreadyRestrictedGroups = HashMap<Int, RestrictionState>(0)
+    private val alreadyRestrictedApps = ConcurrentHashMap<String, RestrictionState>()
+    private val alreadyRestrictedGroups = ConcurrentHashMap<Int, RestrictionState>()
 
-    fun refreshStudyConfig() {
+    // UsageStats can report foreground events late. Keep a per-hour lower bound
+    // from actual foreground intervals, reconciled with (not added to) OS usage.
+    private val hourlyObservedMs = mutableMapOf<String, Long>()
+    private val dailyObservedMs = mutableMapOf<String, Long>()
+    private var observedHourStart = -1L
+    private var observedDayStart = -1L
+    private var observedPackage: String? = null
+    private var observedStartElapsed = 0L
+
+    private fun hourStart(now: Long): Long = Calendar.getInstance().apply {
+        timeInMillis = now
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    private fun dayStart(now: Long): Long = Calendar.getInstance().apply {
+        timeInMillis = now
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    @Synchronized
+    fun finishHourlyObservation() {
+        if (observedPackage == null && !studyConfig.hourlyChatLimitEnabled) return
+        val now = System.currentTimeMillis()
+        val currentHour = hourStart(now)
+        val currentDay = dayStart(now)
+        val elapsed = (SystemClock.elapsedRealtime() - observedStartElapsed).coerceAtLeast(0L)
+        val sameHour = observedHourStart == currentHour
+        if (!sameHour) {
+            hourlyObservedMs.clear()
+            observedHourStart = currentHour
+        }
+        val sameDay = observedDayStart == currentDay
+        if (!sameDay) {
+            dailyObservedMs.clear()
+            observedDayStart = currentDay
+        }
+        observedPackage?.let { packageName ->
+            val inHour = if (sameHour) elapsed else minOf(elapsed, (now - currentHour).coerceAtLeast(0L))
+            hourlyObservedMs[packageName] = (hourlyObservedMs[packageName] ?: 0L) + inHour
+            val inDay = if (sameDay) elapsed else minOf(elapsed, (now - currentDay).coerceAtLeast(0L))
+            dailyObservedMs[packageName] = (dailyObservedMs[packageName] ?: 0L) + inDay
+        }
+        observedPackage = null
+    }
+
+    @Synchronized
+    private fun reconcileHourlyUsage(packageName: String, hour: Long, reportedMs: Long): Long {
+        if (observedHourStart != hour) {
+            hourlyObservedMs.clear()
+            observedHourStart = hour
+        }
+        val usage = maxOf(reportedMs, hourlyObservedMs[packageName] ?: 0L)
+        hourlyObservedMs[packageName] = usage
+        return usage
+    }
+
+    @Synchronized
+    fun startHourlyObservation(packageName: String) {
+        if (studyConfig.hourlyChatLimitEnabled && packageName in studyConfig.chatApps) {
+            observedPackage = packageName
+            observedStartElapsed = SystemClock.elapsedRealtime()
+        }
+    }
+
+    @Synchronized
+    private fun reconcileDailyUsage(packageName: String, day: Long, reportedMs: Long): Long {
+        if (observedDayStart != day) {
+            dailyObservedMs.clear()
+            observedDayStart = day
+        }
+        if (!studyConfig.hourlyChatLimitEnabled || packageName !in studyConfig.chatApps) return reportedMs
+        val usage = maxOf(reportedMs, dailyObservedMs[packageName] ?: 0L)
+        dailyObservedMs[packageName] = usage
+        return usage
+    }
+
+    fun refreshStudyConfig(checkIdle: Boolean = true) {
         studyConfig = StudyConfig.fromJson(
             SharedPrefsHelper.getSetStudyConfigJson(context, null)
         )
-        stopIfNoUsage.invoke()
+        if (checkIdle) stopIfNoUsage.invoke()
     }
 
     fun setFocusOnBreak(onBreak: Boolean) {
@@ -69,47 +150,16 @@ class RestrictionManager(
         Log.d(TAG, "setFocusOnBreak: Pomodoro break mode = $onBreak")
     }
 
-    fun isOfflineLearningActive(): Boolean {
-        val endElapsed = SharedPrefsHelper.getOfflineLearningEndElapsedMs(context)
-        val endWall = SharedPrefsHelper.getOfflineLearningEndWallMs(context)
-        if (endElapsed <= 0L && endWall <= 0L) return false
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val nowWall = System.currentTimeMillis()
-        val active = (endElapsed > 0L && nowElapsed < endElapsed) ||
-                (endElapsed <= 0L && nowWall < endWall)
-        if (!active) {
-            SharedPrefsHelper.clearOfflineLearningLockout(context)
-            // Restore DND once Offline Learning expires
-            if (studyConfig.offlineLearningAutoDnd) {
-                NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, false)
-            }
-        }
-        return active
-    }
+    fun isOfflineLearningActive(): Boolean =
+        SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
 
-    fun isMorningAnkiLocked(): Boolean {
-        if (!studyConfig.morningPlannerEnabled || !studyConfig.morningAnkiMandatory) return false
-        if (!SharedPrefsHelper.isMorningAnkiLockActive(context)) return false
-        val todayKey = DateTimeUtils.todayDateKey()
-        if (SharedPrefsHelper.getSetAnkiUnlockedDateKey(context, null) == todayKey) {
-            SharedPrefsHelper.setMorningAnkiLockActive(context, false)
-            return false
-        }
-        // Check real AnkiDroid due count; if deck is completed (0 due), unlock for today
-        val due = AnkiHelper.getDueCountForDeck(
-            context,
-            studyConfig.morningAnkiDeckId,
-            studyConfig.morningAnkiDeckName,
-        )
-        SharedPrefsHelper.getSetAnkiLastDueCount(context, due)
-        if (due == 0) {
-            SharedPrefsHelper.getSetAnkiUnlockedDateKey(context, todayKey)
-            SharedPrefsHelper.setMorningAnkiLockActive(context, false)
-            return false
-        }
-        // Keep locked when due > 0 (or if deck was previously active)
-        return true
-    }
+    private fun hasActiveMorningAnkiGate(): Boolean =
+        studyConfig.morningPlannerEnabled && studyConfig.morningAnkiMandatory &&
+            SharedPrefsHelper.isMorningAnkiLockActive(context)
+
+    // Provider queries run separately from restriction evaluation; a slow AnkiDroid
+    // database must never stall app launch tracking or daily/hourly enforcement.
+    fun isMorningAnkiLocked(): Boolean = hasActiveMorningAnkiGate()
 
     private fun isScheduledChatActive(): Boolean =
         studyConfig.scheduledChatEnabled && studyConfig.chatApps.isNotEmpty()
@@ -117,9 +167,11 @@ class RestrictionManager(
     fun resetCache() {
         alreadyRestrictedApps.clear()
         alreadyRestrictedGroups.clear()
-        appsLaunchCount.clear()
         launchCountDateKey = DateTimeUtils.todayDateKey()
-        SharedPrefsHelper.saveAppsLaunchCount(context, launchCountDateKey, appsLaunchCount)
+        // Re-read persisted counts; a duplicate or clock-shifted reset must not erase them.
+        val persisted = SharedPrefsHelper.loadAppsLaunchCount(context, launchCountDateKey)
+        appsLaunchCount.clear()
+        appsLaunchCount.putAll(persisted)
     }
 
     fun updateRestrictions(
@@ -166,7 +218,7 @@ class RestrictionManager(
      * 6. App/Group Active Periods, Launch Limits (persisted), and Screen-Time Timers
      *    (remain in force even during Pomodoro breaks)
      */
-    fun isAppRestricted(packageName: String): RestrictionState? {
+    fun isAppRestricted(packageName: String, countLaunch: Boolean = true): RestrictionState? {
         // Never block Mindful itself or System UI
         if (packageName == context.packageName || packageName == AppConstants.SYSTEM_UI_PACKAGE) {
             return null
@@ -217,6 +269,7 @@ class RestrictionManager(
             return alreadyRestrictedState
         }
 
+        val futureStates: MutableSet<RestrictionState> = mutableSetOf()
         // Precedence 5a: Scheduled Chat Window
         if (isScheduledChatActive() && packageName in studyConfig.chatApps) {
             if (studyConfig.chatWindowStartTod != studyConfig.chatWindowEndTod &&
@@ -232,21 +285,26 @@ class RestrictionManager(
                     actionUri = "com.mindful.android://open/study?tab=2",
                 )
             }
+            if (studyConfig.chatWindowStartTod != studyConfig.chatWindowEndTod) {
+                futureStates.add(RestrictionState(
+                    type = RestrictionType.SCHEDULED_CHAT,
+                    timeLeftMillis = DateTimeUtils.todDifferenceFromNow(studyConfig.chatWindowEndTod),
+                    detail = "Outside your scheduled chat window.",
+                ))
+            }
         }
 
         // Precedence 5b: Hourly Chat/DM Budget (e.g. max 10 mins per hour, strictly UNDER daily limit)
-        val futureStates: MutableSet<RestrictionState> = mutableSetOf()
         if (studyConfig.hourlyChatLimitEnabled && packageName in studyConfig.chatApps) {
             val nowMs = System.currentTimeMillis()
-            val hourStartMs = java.util.Calendar.getInstance().apply {
-                set(java.util.Calendar.MINUTE, 0)
-                set(java.util.Calendar.SECOND, 0)
-                set(java.util.Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            val hourlyUsageSec = ScreenUsageHelper
-                .fetchUsageForInterval(usageStatsManager, hourStartMs, nowMs)[packageName] ?: 0L
+            val hourStartMs = hourStart(nowMs)
+            val reportedMs = ScreenUsageHelper
+                .fetchUsageMillisForInterval(usageStatsManager, hourStartMs, nowMs)[packageName] ?: 0L
+            val hourlyUsageMs = reconcileHourlyUsage(packageName, hourStartMs, reportedMs)
+            val hourlyUsageSec = hourlyUsageMs / 1000L
             val hourlyLimitSec = studyConfig.hourlyChatLimitMins * 60L
-            if (hourlyUsageSec >= hourlyLimitSec) {
+            val hourlyLimitMs = hourlyLimitSec * 1000L
+            if (hourlyUsageMs >= hourlyLimitMs) {
                 return RestrictionState(
                     type = RestrictionType.SCHEDULED_CHAT,
                     detail = "Hourly DM limit reached (${studyConfig.hourlyChatLimitMins} min/hour). Daily limit still applies.",
@@ -260,7 +318,12 @@ class RestrictionManager(
                 futureStates.add(
                     RestrictionState(
                         type = RestrictionType.SCHEDULED_CHAT,
-                        timeLeftMillis = (hourlyLimitSec - hourlyUsageSec) * 1000L,
+                        // Re-evaluate at the next hour boundary rather than carrying
+                        // the old hour's remaining budget into the next hour.
+                        timeLeftMillis = minOf(
+                            hourlyLimitMs - hourlyUsageMs,
+                            (hourStartMs + 3_600_000L - nowMs).coerceAtLeast(1L)
+                        ),
                         screenTimeUsed = hourlyUsageSec,
                         screenTimeLimit = hourlyLimitSec,
                         detail = "Hourly DM limit reached (${studyConfig.hourlyChatLimitMins} min/hour). Daily limit still applies.",
@@ -276,14 +339,16 @@ class RestrictionManager(
         }
 
         // Precedence 6a: Persistent app launch count
-        val launchCount = appsLaunchCount.getOrDefault(packageName, 0) + 1
+        val launchCount = appsLaunchCount.getOrDefault(packageName, 0) + if (countLaunch) 1 else 0
         if ((restriction.launchLimit > 0) && (launchCount > restriction.launchLimit)) {
             return RestrictionState(type = RestrictionType.LAUNCH_COUNT).also {
                 alreadyRestrictedApps[packageName] = it
             }
         }
-        appsLaunchCount[packageName] = launchCount
-        SharedPrefsHelper.saveAppsLaunchCount(context, launchCountDateKey, appsLaunchCount)
+        if (countLaunch) {
+            appsLaunchCount[packageName] = launchCount
+            SharedPrefsHelper.saveAppsLaunchCount(context, launchCountDateKey, appsLaunchCount)
+        }
 
         // Precedence 6b: Evaluate active periods
         evaluateActivePeriodLimit(restriction, futureStates)?.let { return it }
@@ -370,14 +435,19 @@ class RestrictionManager(
         futureStates: MutableSet<RestrictionState>,
     ): RestrictionState? {
         // Usage map
-        val screenUsage = ScreenUsageHelper.fetchAppUsageTodayTillNow(usageStatsManager)
+        val now = System.currentTimeMillis()
+        val day = dayStart(now)
+        val screenUsage = ScreenUsageHelper.fetchUsageMillisForInterval(usageStatsManager, day, now)
+        fun usageMs(packageName: String) = reconcileDailyUsage(packageName, day, screenUsage[packageName] ?: 0L)
 
         /// Check for app timer
         if (restriction.timerSec > 0) {
-            val screenTimeSec: Long = screenUsage[restriction.appPackage] ?: 0
+            val screenTimeMs = usageMs(restriction.appPackage)
+            val screenTimeSec = screenTimeMs / 1000L
+            val limitMs = restriction.timerSec * 1000L
 
             /// App timer ran out
-            if (screenTimeSec >= restriction.timerSec) {
+            if (screenTimeMs >= limitMs) {
                 Log.d(TAG, "evaluateScreenTimeLimit: App's timer is over")
                 val state = RestrictionState(
                     type = RestrictionType.APP_TIMER,
@@ -390,7 +460,7 @@ class RestrictionManager(
                 return state
             } else {
                 /// App timer left so add expiration timestamp
-                val leftAppLimitMs = (restriction.timerSec - screenTimeSec) * 1000L
+                val leftAppLimitMs = limitMs - screenTimeMs
                 futureStates.add(
                     RestrictionState(
                         type = RestrictionType.APP_TIMER,
@@ -412,10 +482,12 @@ class RestrictionManager(
             }
 
             if (group.timerSec > 0) {
-                val groupScreenTimeSec = group.distractingApps.sumOf { screenUsage[it] ?: 0 }
+                val groupScreenTimeMs = group.distractingApps.sumOf { usageMs(it) }
+                val groupScreenTimeSec = groupScreenTimeMs / 1000L
+                val groupLimitMs = group.timerSec * 1000L
 
                 /// group timer ran out
-                if (groupScreenTimeSec >= group.timerSec) {
+                if (groupScreenTimeMs >= groupLimitMs) {
                     Log.d(TAG, "evaluateScreenTimeLimit: App's timer is over")
                     val state = RestrictionState(
                         type = RestrictionType.GROUP_TIMER,
@@ -429,7 +501,7 @@ class RestrictionManager(
                     return state
                 } else {
                     /// group timer left so add expiration timestamp
-                    val leftAppLimitMs = (group.timerSec - groupScreenTimeSec) * 1000L
+                    val leftAppLimitMs = groupLimitMs - groupScreenTimeMs
                     futureStates.add(
                         RestrictionState(
                             type = RestrictionType.GROUP_TIMER,

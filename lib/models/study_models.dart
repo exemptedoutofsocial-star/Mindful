@@ -161,13 +161,13 @@ class StudyConfig {
                 const ['com.instagram.android'],
         scheduledChatEnabled: map['scheduledChatEnabled'] as bool? ?? false,
         chatApps: (map['chatApps'] as List?)?.cast<String>() ?? const [],
-        chatWindowStartTod: map['chatWindowStartTod'] as int? ?? 18 * 60,
-        chatWindowEndTod: map['chatWindowEndTod'] as int? ?? 19 * 60,
+        chatWindowStartTod: (map['chatWindowStartTod'] as int? ?? 18 * 60).clamp(0, 1439).toInt(),
+        chatWindowEndTod: (map['chatWindowEndTod'] as int? ?? 19 * 60).clamp(0, 1439).toInt(),
         hourlyChatLimitEnabled: map['hourlyChatLimitEnabled'] as bool? ?? false,
-        hourlyChatLimitMins: map['hourlyChatLimitMins'] as int? ?? 10,
+        hourlyChatLimitMins: (map['hourlyChatLimitMins'] as int? ?? 10).clamp(1, 60).toInt(),
         offlineLearningAutoDnd: map['offlineLearningAutoDnd'] as bool? ?? true,
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
-        morningPlannerTod: map['morningPlannerTod'] as int? ?? 7 * 60,
+        morningPlannerTod: (map['morningPlannerTod'] as int? ?? 7 * 60).clamp(0, 1439).toInt(),
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,
         morningAnkiDeckName: map['morningAnkiDeckName'] as String? ?? '',
         morningAnkiDeckId: (map['morningAnkiDeckId'] as num?)?.toInt() ?? -1,
@@ -191,6 +191,7 @@ class PomodoroState {
   final PomodoroPhase phase;
   final int phaseEndEpochMs;
   final int totalWorkSecondsLogged;
+  final int cycleStartEpochMs;
 
   const PomodoroState({
     this.workMinutes = 25,
@@ -200,7 +201,24 @@ class PomodoroState {
     this.phase = PomodoroPhase.idle,
     this.phaseEndEpochMs = 0,
     this.totalWorkSecondsLogged = 0,
+    this.cycleStartEpochMs = 0,
   });
+
+  int get plannedDurationSeconds =>
+      (workMinutes * totalRounds + breakMinutes * (totalRounds - 1)) * 60;
+
+  bool matchesFocusSession(int startEpochMs, int durationSecs) =>
+      cycleStartEpochMs > 0 &&
+      (startEpochMs - cycleStartEpochMs).abs() <= 30000 &&
+      durationSecs == plannedDurationSeconds;
+
+  int get completedCycleWorkSeconds => (phase == PomodoroPhase.completed
+          ? totalRounds
+          : phase == PomodoroPhase.breakTime
+              ? currentRound
+              : currentRound - 1) *
+      workMinutes *
+      60;
 
   int get remainingSeconds {
     if (phase != PomodoroPhase.work && phase != PomodoroPhase.breakTime) {
@@ -208,6 +226,39 @@ class PomodoroState {
     }
     final diff = phaseEndEpochMs - DateTime.now().millisecondsSinceEpoch;
     return diff > 0 ? (diff ~/ 1000) : 0;
+  }
+
+  /// Advance from the original phase deadlines, not from the time a delayed
+  /// Flutter tick arrives. This also restores the correct round after a restart.
+  PomodoroState reconcileAt(int nowEpochMs) {
+    var next = this;
+    while ((next.phase == PomodoroPhase.work ||
+            next.phase == PomodoroPhase.breakTime) &&
+        next.phaseEndEpochMs > 0 &&
+        nowEpochMs >= next.phaseEndEpochMs) {
+      if (next.phase == PomodoroPhase.work) {
+        final logged = next.totalWorkSecondsLogged + next.workMinutes * 60;
+        if (next.currentRound >= next.totalRounds) {
+          return next.copyWith(
+            phase: PomodoroPhase.completed,
+            phaseEndEpochMs: 0,
+            totalWorkSecondsLogged: logged,
+          );
+        }
+        next = next.copyWith(
+          phase: PomodoroPhase.breakTime,
+          phaseEndEpochMs: next.phaseEndEpochMs + next.breakMinutes * 60000,
+          totalWorkSecondsLogged: logged,
+        );
+      } else {
+        next = next.copyWith(
+          phase: PomodoroPhase.work,
+          currentRound: next.currentRound + 1,
+          phaseEndEpochMs: next.phaseEndEpochMs + next.workMinutes * 60000,
+        );
+      }
+    }
+    return next;
   }
 
   PomodoroState copyWith({
@@ -218,6 +269,7 @@ class PomodoroState {
     PomodoroPhase? phase,
     int? phaseEndEpochMs,
     int? totalWorkSecondsLogged,
+    int? cycleStartEpochMs,
   }) =>
       PomodoroState(
         workMinutes: workMinutes ?? this.workMinutes,
@@ -228,6 +280,7 @@ class PomodoroState {
         phaseEndEpochMs: phaseEndEpochMs ?? this.phaseEndEpochMs,
         totalWorkSecondsLogged:
             totalWorkSecondsLogged ?? this.totalWorkSecondsLogged,
+        cycleStartEpochMs: cycleStartEpochMs ?? this.cycleStartEpochMs,
       );
 
   Map<String, dynamic> toJson() => {
@@ -238,6 +291,7 @@ class PomodoroState {
         'phase': phase.name,
         'phaseEndEpochMs': phaseEndEpochMs,
         'totalWorkSecondsLogged': totalWorkSecondsLogged,
+        'cycleStartEpochMs': cycleStartEpochMs,
       };
 
   static PomodoroState fromJsonString(String raw) {
@@ -249,14 +303,21 @@ class PomodoroState {
         (e) => e.name == phaseName,
         orElse: () => PomodoroPhase.idle,
       );
+      final rounds = (map['totalRounds'] as int? ?? 4).clamp(1, 12).toInt();
+      final deadline = (map['phaseEndEpochMs'] as num?)?.toInt() ?? 0;
+      final validPhase = deadline <= 0 &&
+              (phase == PomodoroPhase.work || phase == PomodoroPhase.breakTime)
+          ? PomodoroPhase.idle
+          : phase;
       return PomodoroState(
-        workMinutes: map['workMinutes'] as int? ?? 25,
-        breakMinutes: map['breakMinutes'] as int? ?? 5,
-        totalRounds: map['totalRounds'] as int? ?? 4,
-        currentRound: map['currentRound'] as int? ?? 1,
-        phase: phase,
-        phaseEndEpochMs: (map['phaseEndEpochMs'] as num?)?.toInt() ?? 0,
+        workMinutes: (map['workMinutes'] as int? ?? 25).clamp(1, 120).toInt(),
+        breakMinutes: (map['breakMinutes'] as int? ?? 5).clamp(1, 30).toInt(),
+        totalRounds: rounds,
+        currentRound: (map['currentRound'] as int? ?? 1).clamp(1, rounds).toInt(),
+        phase: validPhase,
+        phaseEndEpochMs: validPhase == PomodoroPhase.idle ? 0 : deadline,
         totalWorkSecondsLogged: map['totalWorkSecondsLogged'] as int? ?? 0,
+        cycleStartEpochMs: (map['cycleStartEpochMs'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
       return const PomodoroState();

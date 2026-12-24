@@ -6,7 +6,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.mindful.android.AppConstants
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.utils.Utils
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -19,10 +18,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class StudyContentManager(
     private val context: Context,
     private val onBlocked: (reason: String, detail: String?) -> Unit,
+    private val onMetadataPending: (packageName: String) -> Unit,
 ) {
     companion object {
         private const val TAG = "Mindful.StudyContentManager"
         private const val MAX_YOUTUBE_METADATA_RETRIES = 3
+        // Display names and owner descriptions are user-controlled text, not identity.
+        private const val YOUTUBE_HANDLE_ID = "channel_handle"
+        private const val YOUTUBE_CHANNEL_ID = "channel_id"
 
         // Known Instagram view IDs for inbox/threads vs distracting surfaces
         private val IG_DM_VIEW_IDS = listOf(
@@ -41,61 +44,64 @@ class StudyContentManager(
             "feed_timeline_container",        // Home Feed
             "main_feed_recycler_view",        // Home Feed
         )
-        private val YOUTUBE_CHANNEL_ID_REGEX = Regex("""UC[a-zA-Z0-9_-]{22}""")
-        private val YOUTUBE_HANDLE_REGEX = Regex("""@[a-zA-Z0-9._-]{3,30}""")
+        private val YOUTUBE_CHANNEL_ID_REGEX = Regex("UC[a-zA-Z0-9_-]{22}")
+        private val YOUTUBE_HANDLE_REGEX = Regex("@[a-zA-Z0-9._-]{3,30}")
 
         // Shared across service + FgMethodCallHandler so the UI can display live classification status
         val variantSupportStatus = ConcurrentHashMap<String, String>()
     }
 
     private val youtubeMetadataRetryCount = AtomicInteger(0)
-    private val lastYoutubeTitleHash = AtomicInteger(0)
+    private val instagramMetadataRetryCount = AtomicInteger(0)
+    private var lastYoutubeRetryMs = -500L
+    private var lastInstagramRetryMs = -500L
 
     /**
      * Checks YouTube Study Mode for a video/channel screen.
      * Independent from Mindful's Shorts blocking.
      * Missing channel metadata is treated as an explicit pending state with bounded retries.
      */
+    @Synchronized
     fun checkYouTubeStudyMode(
         node: AccessibilityNodeInfo,
         studyConfig: StudyConfig,
         packageName: String,
     ) {
         if (!studyConfig.youtubeStudyEnabled) return
-        if (studyConfig.allowedYoutubeChannelIds.isEmpty() && studyConfig.allowedYoutubeHandles.isEmpty()) {
-            return
-        }
 
         val isWatchScreen =
             node.findAccessibilityNodeInfosByViewId("$packageName:id/watch_player").isNotEmpty() ||
                 node.findAccessibilityNodeInfosByViewId("$packageName:id/player_view").isNotEmpty()
         if (!isWatchScreen) {
-            youtubeMetadataRetryCount.set(0)
+            resetYoutubeMetadataRetries()
             return
         }
 
-        val collectedText = StringBuilder()
-        collectNodeText(node, collectedText, maxNodes = 80)
-        val text = collectedText.toString()
-
-        val titleHash = text.take(120).hashCode()
-        if (titleHash != lastYoutubeTitleHash.getAndSet(titleHash)) {
-            youtubeMetadataRetryCount.set(0)
-        }
-
-        val channelIds = YOUTUBE_CHANNEL_ID_REGEX.findAll(text).map { it.value }.toSet()
-        val handles = YOUTUBE_HANDLE_REGEX.findAll(text)
-            .map { StudyConfig.normalizeHandle(it.value) }
-            .filter { it.isNotEmpty() }
-            .toSet()
+        // Match only exact values exposed in canonical-identity fields. An approved
+        // handle pasted into a channel display name must not authorize playback.
+        fun identityValues(id: String, pattern: Regex): Set<String> =
+            node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                .filter { it.isVisibleToUser }
+                .flatMap { listOfNotNull(it.text?.toString()?.trim(), it.contentDescription?.toString()?.trim()) }
+                .filter { it.matches(pattern) }.toSet()
+        val channelIds = identityValues(YOUTUBE_CHANNEL_ID, YOUTUBE_CHANNEL_ID_REGEX)
+        val handles = identityValues(YOUTUBE_HANDLE_ID, YOUTUBE_HANDLE_REGEX)
+            .map { StudyConfig.normalizeHandle(it) }.toSet()
 
         if (channelIds.isEmpty() && handles.isEmpty()) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastYoutubeRetryMs < 450L && youtubeMetadataRetryCount.get() <= MAX_YOUTUBE_METADATA_RETRIES) {
+                onMetadataPending(packageName)
+                return
+            }
+            lastYoutubeRetryMs = now
             val attempt = youtubeMetadataRetryCount.incrementAndGet()
             if (attempt <= MAX_YOUTUBE_METADATA_RETRIES) {
                 Log.d(
                     TAG,
                     "checkYouTubeStudyMode: Metadata missing (retry $attempt/$MAX_YOUTUBE_METADATA_RETRIES)"
                 )
+                onMetadataPending(packageName)
                 return
             }
             onBlocked(
@@ -105,9 +111,9 @@ class StudyContentManager(
             return
         }
 
-        youtubeMetadataRetryCount.set(0)
-        val idAllowed = channelIds.any { it in studyConfig.allowedYoutubeChannelIds }
-        val handleAllowed = handles.any { it in studyConfig.allowedYoutubeHandles }
+        resetYoutubeMetadataRetries()
+        val idAllowed = channelIds.size == 1 && channelIds.all { it in studyConfig.allowedYoutubeChannelIds }
+        val handleAllowed = handles.size == 1 && handles.all { it in studyConfig.allowedYoutubeHandles }
 
         if (!idAllowed && !handleAllowed) {
             val found = (handles.firstOrNull() ?: channelIds.firstOrNull() ?: "unknown channel")
@@ -117,6 +123,16 @@ class StudyContentManager(
                 "Channel '$found' is not on your YouTube Study allowlist."
             )
         }
+    }
+
+    fun resetYoutubeMetadataRetries() {
+        youtubeMetadataRetryCount.set(0)
+        lastYoutubeRetryMs = -500L
+    }
+
+    fun resetInstagramMetadataRetries() {
+        instagramMetadataRetryCount.set(0)
+        lastInstagramRetryMs = -500L
     }
 
     /**
@@ -131,19 +147,19 @@ class StudyContentManager(
     ) {
         if (!studyConfig.instagramDirectOnlyEnabled) return
         if (packageName !in studyConfig.instagramDirectPackages) return
-
-        val inDirectScreen = IG_DM_VIEW_IDS.any { id ->
-            node.findAccessibilityNodeInfosByViewId("$packageName:id/$id").isNotEmpty()
-        }
-        if (inDirectScreen) {
-            variantSupportStatus[packageName] = "supported"
+        if (packageName == AppConstants.INSTAGRAM_BASEL_PACKAGE) {
+            variantSupportStatus[packageName] = "unsupported_variant"
             return
         }
 
-        val inDistractingScreen = IG_DISTRACTING_VIEW_IDS.any { id ->
-            node.findAccessibilityNodeInfosByViewId("$packageName:id/$id").isNotEmpty()
-        }
+        fun visible(id: String): Boolean = node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+            .any { it.isVisibleToUser }
+        // Full-screen distracting viewers take precedence over an inbox/DM share sheet.
+        val inDirectScreen = IG_DM_VIEW_IDS.any { visible(it) }
+        val inDistractingScreen = IG_DISTRACTING_VIEW_IDS.take(3).any { visible(it) } ||
+            (!inDirectScreen && IG_DISTRACTING_VIEW_IDS.any { visible(it) })
         if (inDistractingScreen) {
+            resetInstagramMetadataRetries()
             variantSupportStatus[packageName] = "supported"
             onBlocked(
                 "INSTAGRAM_DIRECT_ONLY",
@@ -151,14 +167,27 @@ class StudyContentManager(
             )
             return
         }
-
-        // If neither DM nor known distracting IDs are exposed (e.g. Basel or updated layout)
-        if (packageName == AppConstants.INSTAGRAM_BASEL_PACKAGE ||
-            !variantSupportStatus.containsKey(packageName)
-        ) {
-            variantSupportStatus[packageName] = "unsupported_variant"
-            Log.w(TAG, "checkInstagramDirectOnly: $packageName could not be classified reliably")
+        if (inDirectScreen) {
+            resetInstagramMetadataRetries()
+            variantSupportStatus[packageName] = "supported"
+            return
         }
+
+        // Briefly tolerate transient loading; never silently treat an unknown
+        // Instagram layout as approved once the bounded retries are exhausted.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastInstagramRetryMs < 450L && instagramMetadataRetryCount.get() <= MAX_YOUTUBE_METADATA_RETRIES) {
+            onMetadataPending(packageName)
+            return
+        }
+        lastInstagramRetryMs = now
+        val attempt = instagramMetadataRetryCount.incrementAndGet()
+        if (attempt <= MAX_YOUTUBE_METADATA_RETRIES) {
+            onMetadataPending(packageName)
+            return
+        }
+        variantSupportStatus[packageName] = "unsupported_variant"
+        onBlocked("INSTAGRAM_DIRECT_ONLY", "Instagram screen could not be verified as Direct messages.")
     }
 
     /**
@@ -174,7 +203,6 @@ class StudyContentManager(
         browserPackage: String,
     ): Boolean {
         if (!studyConfig.chromeStudyAllowlistEnabled || !isFocusActive) return false
-        if (studyConfig.chromeAllowedSites.isEmpty()) return false
 
         if (isIncognito || extractedUrl.isBlank()) {
             if (studyConfig.chromeBlockUnreadableUrl) {
@@ -191,7 +219,14 @@ class StudyContentManager(
             return false
         }
 
-        val host = Utils.parseHostNameFromUrl(extractedUrl) ?: return false
+        val host = StudyConfig.parseStudyHost(extractedUrl)
+        if (host == null) {
+            if (studyConfig.chromeBlockUnreadableUrl) {
+                onBlocked("CHROME_STUDY_ALLOWLIST", "Browser address could not be verified.")
+                return true
+            }
+            return false
+        }
         if (!Utils.isHostMatched(host, studyConfig.chromeAllowedSites)) {
             onBlocked(
                 "CHROME_STUDY_ALLOWLIST",
@@ -202,30 +237,4 @@ class StudyContentManager(
         return false
     }
 
-    private fun collectNodeText(
-        root: AccessibilityNodeInfo?,
-        out: StringBuilder,
-        maxNodes: Int,
-    ) {
-        if (root == null) return
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
-        var visited = 0
-        while (stack.isNotEmpty() && visited < maxNodes) {
-            val current = stack.removeLast()
-            visited++
-            current.text?.let {
-                if (it.isNotBlank()) out.append(it).append(' ')
-            }
-            current.contentDescription?.let {
-                if (it.isNotBlank()) out.append(it).append(' ')
-            }
-            current.viewIdResourceName?.let {
-                if (it.contains("UC")) out.append(it).append(' ')
-            }
-            for (i in 0 until current.childCount) {
-                current.getChild(i)?.let { stack.add(it) }
-            }
-        }
-    }
 }

@@ -441,19 +441,25 @@ class MethodChannelService {
       await _methodChannel.invokeMethod<int>('getEmergencyPassesLeft') ?? 0;
 
   Future<bool> isClockSkewDetected() async =>
-      await _methodChannel.invokeMethod<bool>('isClockSkewDetected') ?? false;
+      await _methodChannel.invokeMethod<bool>('isClockSkewDetected') ?? true;
 
   Future<bool> isAutoTimeEnabled() async =>
-      await _methodChannel.invokeMethod<bool>('isAutoTimeEnabled') ?? true;
+      await _methodChannel.invokeMethod<bool>('isAutoTimeEnabled') ?? false;
 
   Future<bool> isInvincibleModeRestrictingNow() async =>
       await _methodChannel
           .invokeMethod<bool>('isInvincibleModeRestrictingNow') ??
-      false;
+      true;
 
   Future<bool> isUninstallWindowAllowedNow() async =>
       await _methodChannel.invokeMethod<bool>('isUninstallWindowAllowedNow') ??
-      true;
+      false;
+
+  Future<Map<String, dynamic>> getParentalPolicyState() async =>
+      await _methodChannel.invokeMapMethod<String, dynamic>(
+        'getParentalPolicyState',
+      ) ??
+      {};
 
   Future<bool> updateUninstallWindowTod(int todMinutes) async =>
       await _methodChannel.invokeMethod<bool>(

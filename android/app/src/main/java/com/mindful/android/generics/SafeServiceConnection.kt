@@ -17,9 +17,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.mindful.android.helpers.storage.SharedPrefsHelper
+import com.mindful.android.utils.ThreadUtils
 import com.mindful.android.utils.Utils
 
 /**
@@ -33,27 +35,66 @@ class SafeServiceConnection<T : Service>(
     private val serviceClass: Class<T>,
 ) : ServiceConnection {
 
-    var service: T? = null
+    @Volatile var service: T? = null
+        private set
     val isActive: Boolean get() = service != null
 
     private var mIsBound = false
-    private var mOnServiceConnected: ((service: T) -> Unit)? = null
+    private var mAutoCreate = false
+    @Volatile private var mOnServiceConnected: ((service: T) -> Unit)? = null
 
     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
         try {
-            val binderService = (binder as ServiceBinder<T>?)?.service
-
-            binderService?.let {
-                service = it
-                mIsBound = true
-                mOnServiceConnected?.invoke(it)
+            @Suppress("UNCHECKED_CAST")
+            val binderService = (binder as? ServiceBinder<T>)?.service ?: run {
+                unBindService()
+                return
             }
-        } catch (ignored: Exception) {
+            synchronized(this) {
+                if (!mIsBound) return
+                service = binderService
+            }
+            dispatchConnected(binderService)
+        } catch (e: Exception) {
+            Log.e("Mindful.SafeServiceConnection", "onServiceConnected: ${serviceClass.name}", e)
         }
     }
 
     override fun onServiceDisconnected(name: ComponentName) {
+        synchronized(this) {
+            service = null
+            // Android reconnects an active binding automatically; don't discard
+            // a long-lived auto-create connection after a transient disconnect.
+            if (!mAutoCreate) unBindService()
+        }
+    }
+
+    override fun onBindingDied(name: ComponentName) {
+        synchronized(this) {
+            val rebind = mIsBound && mAutoCreate
+            unBindService()
+            if (rebind) bindService(autoCreate = true)
+        }
+    }
+
+    override fun onNullBinding(name: ComponentName) {
+        Log.w("Mindful.SafeServiceConnection", "Null binding: ${serviceClass.name}")
         unBindService()
+    }
+
+    private fun dispatchConnected(connected: T) {
+        val callback = mOnServiceConnected
+        val action: () -> Unit = {
+            if (service === connected && callback === mOnServiceConnected) {
+                try {
+                    callback?.invoke(connected)
+                } catch (e: Exception) {
+                    Log.e("Mindful.SafeServiceConnection", "Connection callback failed: ${serviceClass.name}", e)
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) action()
+        else ThreadUtils.runOnMainThread(action)
     }
 
     /**
@@ -66,9 +107,11 @@ class SafeServiceConnection<T : Service>(
     /**
      * Binds the service if it is currently running (or forces bind when [autoCreate] is true).
      */
+    @Synchronized
     fun bindService(autoCreate: Boolean = false) {
-        if (mIsBound && service != null) {
-            mOnServiceConnected?.invoke(service!!)
+        val connected = service
+        if (mIsBound && connected != null) {
+            dispatchConnected(connected)
             return
         }
         if (!mIsBound && (autoCreate || Utils.isServiceRunning(context, serviceClass))) {
@@ -76,7 +119,9 @@ class SafeServiceConnection<T : Service>(
                 val bindIntent = Intent(context, serviceClass)
                 bindIntent.setAction(ServiceBinder.ACTION_BIND_TO_MINDFUL)
                 val flags = if (autoCreate) Context.BIND_AUTO_CREATE else Context.BIND_WAIVE_PRIORITY
-                context.bindService(bindIntent, this, flags)
+                // Mark an in-flight bind immediately, not only after onServiceConnected.
+                mIsBound = context.bindService(bindIntent, this, flags)
+                mAutoCreate = mIsBound && autoCreate
             } catch (e: Exception) {
                 SharedPrefsHelper.insertCrashLogToPrefs(context, e)
                 Log.e(
@@ -105,6 +150,7 @@ class SafeServiceConnection<T : Service>(
                     )
                 } finally {
                     mIsBound = false
+                    mAutoCreate = false
                     service = null
                 }
             }

@@ -16,6 +16,7 @@ import 'package:mindful/config/hero_tags.dart';
 import 'package:mindful/core/database/adapters/time_of_day_adapter.dart';
 import 'package:mindful/core/enums/item_position.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
+import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/providers/system/parental_controls_provider.dart';
 import 'package:mindful/providers/system/permissions_provider.dart';
 import 'package:mindful/ui/common/default_list_tile.dart';
@@ -48,7 +49,7 @@ class AdminPermissionTile extends ConsumerWidget {
       if (!context.mounted) return;
       if (tampered) {
         context.showSnackAlert(
-          "Manual time or clock change detected! Enable Automatic Date & Time to unlock Uninstall Window.",
+          "Clock change detected. Keep Automatic Date & Time enabled and stable for 24 hours before the Uninstall Window can open.",
         );
         return;
       }
@@ -68,6 +69,12 @@ class AdminPermissionTile extends ConsumerWidget {
         );
       }
     } else {
+      final autoTime = await MethodChannelService.instance.isAutoTimeEnabled();
+      if (!context.mounted) return;
+      if (!autoTime) {
+        context.showSnackAlert("Enable Automatic Date & Time before granting tamper protection.");
+        return;
+      }
       /// Confirm
       final isConfirm = await showConfirmationDialog(
         context: context,

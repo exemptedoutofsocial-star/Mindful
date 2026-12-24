@@ -25,13 +25,12 @@ import 'package:mindful/ui/dialogs/confirmation_dialog.dart';
 /// Returns `true` if relaxing/disabling a restriction is permitted right now.
 /// Under Invincible strict mode, weakening actions are blocked outside the
 /// configured Invincible window.
-bool _canRelaxUnderInvincibleMode(BuildContext context, WidgetRef ref) {
-  final isInvincibleOn =
-      ref.read(parentalControlsProvider.select((v) => v.isInvincibleModeOn));
-  final isBetweenWindow =
-      ref.read(parentalControlsProvider.notifier).isBetweenInvincibleWindow;
-
-  if (isInvincibleOn && !isBetweenWindow) {
+Future<bool> _canRelaxUnderInvincibleMode(BuildContext context, WidgetRef ref) async {
+  await ref.read(parentalControlsProvider.notifier).init();
+  if (!context.mounted) return false;
+  final restricted = await MethodChannelService.instance.isInvincibleModeRestrictingNow();
+  if (!context.mounted) return false;
+  if (restricted) {
     context.showSnackAlert(context.locale.invincible_mode_snack_alert);
     return false;
   }
@@ -147,20 +146,19 @@ class _PomodoroTab extends ConsumerWidget {
                         icon: const Icon(FluentIcons.play_20_filled),
                         label: const Text("Start"),
                         onPressed: () async {
-                          await notifier.start();
-                          // Also start FocusSessionService with the user's configured Focus profile apps
-                          // so Pomodoro work phase ACTUALLY blocks distracting apps and break relaxes them!
+                          final focus = ref.read(focusModeProvider.notifier);
+                          await focus.ready;
+                          if (!context.mounted) return;
                           final focusState = ref.read(focusModeProvider);
-                          if (focusState.activeSession.value == null) {
-                            if (focusState.focusProfile.distractingApps.isNotEmpty) {
-                              await ref
-                                  .read(focusModeProvider.notifier)
-                                  .startNewSession();
-                            } else if (context.mounted) {
-                              context.showSnackAlert(
-                                "Pomodoro started. Add distracting apps in Focus Mode to block them during work rounds.",
-                              );
-                            }
+                          if (focusState.activeSession.value != null) {
+                            context.showSnackAlert("Finish the existing Focus session before starting Pomodoro.");
+                            return;
+                          }
+                          if (!await notifier.start(focus: focus) || !context.mounted) return;
+                          if (focusState.focusProfile.distractingApps.isEmpty && context.mounted) {
+                            context.showSnackAlert(
+                              "Pomodoro started. Add distracting apps in Focus Mode to block them during work rounds.",
+                            );
                           }
                         },
                       ),
@@ -169,18 +167,30 @@ class _PomodoroTab extends ConsumerWidget {
                         icon: const Icon(FluentIcons.stop_20_filled),
                         label: const Text("Stop"),
                         onPressed: () async {
-                          if (!_canRelaxUnderInvincibleMode(context, ref)) {
+                          if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) {
                             return;
                           }
-                          await notifier.stop();
+                          final completedWorkSeconds = pomo
+                              .reconcileAt(DateTime.now().millisecondsSinceEpoch)
+                              .completedCycleWorkSeconds;
+                          if (!await notifier.stop() || !context.mounted) {
+                            if (context.mounted) {
+                              context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+                            }
+                            return;
+                          }
                           final active =
                               ref.read(focusModeProvider).activeSession.value;
-                          if (active != null) {
+                          if (active != null && pomo.matchesFocusSession(
+                            active.startDateTime.millisecondsSinceEpoch,
+                            active.durationSecs,
+                          )) {
                             await ref
                                 .read(focusModeProvider.notifier)
                                 .giveUpOrFinishFocusSession(
                                   isTheSessionSuccessful: false,
                                   isFiniteSession: active.durationSecs > 0,
+                                  completedWorkSeconds: completedWorkSeconds,
                                 );
                           }
                         },
@@ -287,42 +297,60 @@ class _OfflineLearningTab extends ConsumerStatefulWidget {
       _OfflineLearningTabState();
 }
 
-class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
+class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
+    with WidgetsBindingObserver {
   int _durationMins = 45;
   bool _isActive = false;
   int _remainingSec = 0;
   List<String> _allowlist = [];
   bool _hasLoadedInitialAllowlist = false;
   Timer? _timer;
+  bool? _hasDndAccess;
+  bool _refreshing = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refresh();
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
 
   Future<void> _refresh() async {
-    final status = await MethodChannelService.instance.getOfflineLearningStatus();
-    if (!mounted) return;
-    final active = status['isActive'] as bool? ?? false;
-    final nativeAllowlist =
-        (status['allowlist'] as List?)?.cast<String>() ?? [];
-    setState(() {
-      _isActive = active;
-      _remainingSec = (status['remainingSeconds'] as num?)?.toInt() ?? 0;
-      // Only overwrite user's allowlist checkboxes on initial load or while locked
-      if (!_hasLoadedInitialAllowlist || active) {
-        _allowlist = nativeAllowlist;
-        _hasLoadedInitialAllowlist = true;
-      }
-    });
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final status = await MethodChannelService.instance.getOfflineLearningStatus();
+      final hasDnd = await MethodChannelService.instance.getAndAskDndPermission();
+      if (!mounted) return;
+      final active = status['isActive'] as bool? ?? false;
+      final nativeAllowlist =
+          (status['allowlist'] as List?)?.cast<String>() ?? [];
+      setState(() {
+        _hasDndAccess = hasDnd;
+        _isActive = active;
+        _remainingSec = (status['remainingSeconds'] as num?)?.toInt() ?? 0;
+        // Only overwrite the user's selections on initial load or while locked.
+        if (!_hasLoadedInitialAllowlist || active) {
+          _allowlist = nativeAllowlist;
+          _hasLoadedInitialAllowlist = true;
+        }
+      });
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
   }
 
   Future<void> _startLockout() async {
@@ -334,7 +362,7 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
   }
 
   Future<void> _emergencyRelease() async {
-    if (!_canRelaxUnderInvincibleMode(context, ref)) return;
+    if (!await _canRelaxUnderInvincibleMode(context, ref) || !mounted) return;
     final ok = await showConfirmationDialog(
       context: context,
       icon: FluentIcons.warning_20_filled,
@@ -389,13 +417,13 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
                             icon: const Icon(FluentIcons.subtract_20_regular),
                             onPressed: _durationMins <= 10
                                 ? null
-                                : () => setState(() => _durationMins -= 10),
+                                : () => setState(() => _durationMins = (_durationMins - 10).clamp(10, 240).toInt()),
                           ),
                           IconButton(
                             icon: const Icon(FluentIcons.add_20_regular),
                             onPressed: _durationMins >= 240
                                 ? null
-                                : () => setState(() => _durationMins += 10),
+                                : () => setState(() => _durationMins = (_durationMins + 10).clamp(10, 240).toInt()),
                           ),
                         ],
                       ),
@@ -420,25 +448,51 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab> {
         DefaultListTile(
           position: ItemPosition.mid,
           titleText: "Auto Do Not Disturb (Block Notifications)",
-          subtitleText:
-              "Automatically turns DND ON during Offline Learning and restores it on exit.",
+          subtitleText: _hasDndAccess == true
+              ? "Do Not Disturb access granted. Restores only DND activated by Mindful."
+              : "Special Do Not Disturb access required. Offline lockout still works without it.",
           switchValue: ref.watch(
             studyConfigProvider.select((v) => v.offlineLearningAutoDnd),
           ),
-          onPressed: () {
+          onPressed: () async {
             final cfg = ref.read(studyConfigProvider);
             if (cfg.offlineLearningAutoDnd &&
-                _isActive &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
-            ref.read(studyConfigProvider.notifier).update(
-                  cfg.copyWith(
-                    offlineLearningAutoDnd: !cfg.offlineLearningAutoDnd,
-                  ),
+            if (!context.mounted) return;
+            final enabling = !cfg.offlineLearningAutoDnd;
+            if (enabling) {
+              final hasDnd = await MethodChannelService.instance
+                  .getAndAskDndPermission(askPermissionToo: false);
+              if (!hasDnd && context.mounted) {
+                context.showSnackAlert(
+                  "Grant Do Not Disturb access so Offline Mode can silence notifications automatically.",
                 );
+                await MethodChannelService.instance
+                    .getAndAskDndPermission(askPermissionToo: true);
+              }
+            }
+            if (!mounted) return;
+            final latest = ref.read(studyConfigProvider);
+            await ref.read(studyConfigProvider.notifier).update(
+                  latest.copyWith(offlineLearningAutoDnd: enabling),
+                );
+            await _refresh();
           },
         ).sliver,
+        if (_hasDndAccess == false)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: OutlinedButton(
+              onPressed: () async {
+                await MethodChannelService.instance
+                    .getAndAskDndPermission(askPermissionToo: true);
+                await _refresh();
+              },
+              child: const Text("Grant Do Not Disturb access"),
+            ),
+          ).sliver,
         ContentSectionHeader(title: "Study-App Dock (Allowlist)").sliver,
         if (_allowlist.isNotEmpty)
           SliverList(
@@ -563,9 +617,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           subtitleText:
               "Allow only approved channel IDs (UC...) or @handles. Shorts blocking remains independent.",
           switchValue: cfg.youtubeStudyEnabled,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.youtubeStudyEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(
@@ -589,30 +643,38 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
               ),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: () {
+                onPressed: () async {
                   // Adding to the allowlist widens access (relaxing rule)
                   if (cfg.youtubeStudyEnabled &&
-                      !_canRelaxUnderInvincibleMode(context, ref)) {
+                      !await _canRelaxUnderInvincibleMode(context, ref)) {
                     return;
                   }
+                  if (!context.mounted) return;
                   final raw = _ytController.text.trim();
                   if (raw.isEmpty) return;
-                  if (raw.startsWith('UC') && raw.length >= 20) {
-                    notifier.update(cfg.copyWith(
+                  final isChannelId = RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(raw);
+                  final handle = raw.startsWith('@') ? raw.toLowerCase() : '@${raw.toLowerCase()}';
+                  if (!isChannelId && (raw.startsWith('UC') || !RegExp(r'^@[a-z0-9._-]{3,30}$').hasMatch(handle))) {
+                    context.showSnackAlert("Enter a valid UC channel ID or @handle.");
+                    return;
+                  }
+                  final latest = ref.read(studyConfigProvider);
+                  final bool saved;
+                  if (isChannelId) {
+                    saved = await notifier.update(latest.copyWith(
                       allowedYoutubeChannelIds: [
-                        ...cfg.allowedYoutubeChannelIds,
+                        ...latest.allowedYoutubeChannelIds.where((id) => id != raw),
                         raw,
                       ],
                     ));
                   } else {
-                    final h = raw.startsWith('@')
-                        ? raw.toLowerCase()
-                        : '@${raw.toLowerCase()}';
-                    notifier.update(cfg.copyWith(
-                      allowedYoutubeHandles: [...cfg.allowedYoutubeHandles, h],
+                    saved = await notifier.update(latest.copyWith(
+                      allowedYoutubeHandles: [...latest.allowedYoutubeHandles.where((h) => h != handle), handle],
                     ));
                   }
-                  _ytController.clear();
+                  if (!context.mounted) return;
+                  if (saved) _ytController.clear();
+                  else context.showSnackAlert("The allowlist change could not be saved.");
                 },
                 child: const Text("Add"),
               ),
@@ -653,9 +715,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           titleText: "Enable during Focus work phase",
           subtitleText: "Only configured domains and subdomains are allowed.",
           switchValue: cfg.chromeStudyAllowlistEnabled,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.chromeStudyAllowlistEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(cfg.copyWith(
@@ -668,9 +730,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           titleText: "Block incognito / unreadable URLs",
           subtitleText: "Reports and blocks tabs where URL cannot be verified.",
           switchValue: cfg.chromeBlockUnreadableUrl,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.chromeBlockUnreadableUrl &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(cfg.copyWith(
@@ -694,17 +756,28 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
               ),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: () {
+                onPressed: () async {
                   if (cfg.chromeStudyAllowlistEnabled &&
-                      !_canRelaxUnderInvincibleMode(context, ref)) {
+                      !await _canRelaxUnderInvincibleMode(context, ref)) {
                     return;
                   }
+                  if (!context.mounted) return;
                   final raw = _chromeController.text.trim().toLowerCase();
                   if (raw.isEmpty) return;
-                  notifier.update(cfg.copyWith(
-                    chromeAllowedSites: [...cfg.chromeAllowedSites, raw],
+                  final uri = Uri.tryParse(raw.contains('://') ? raw : 'https://$raw');
+                  if (uri == null || !['http', 'https'].contains(uri.scheme) ||
+                      uri.host.isEmpty || uri.userInfo.isNotEmpty || raw.contains(RegExp(r'\s'))) {
+                    context.showSnackAlert("Enter a valid website domain.");
+                    return;
+                  }
+                  final latest = ref.read(studyConfigProvider);
+                  final host = uri.host;
+                  final saved = await notifier.update(latest.copyWith(
+                    chromeAllowedSites: [...latest.chromeAllowedSites.where((site) => site != host), host],
                   ));
-                  _chromeController.clear();
+                  if (!context.mounted) return;
+                  if (saved) _chromeController.clear();
+                  else context.showSnackAlert("The allowlist change could not be saved.");
                 },
                 child: const Text("Add"),
               ),
@@ -736,9 +809,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           subtitleText:
               "Keeps inbox & threads open while restricting feed, Stories, Reels, and Explore.",
           switchValue: cfg.instagramDirectOnlyEnabled,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.instagramDirectOnlyEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(cfg.copyWith(
@@ -753,10 +826,10 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
               "Status: ${_variantStatuses['com.instagram.basel'] ?? 'not_checked_yet'} — Note: com.instagram.basel is Instagram Edits, not main Instagram.",
           switchValue:
               cfg.instagramDirectPackages.contains('com.instagram.basel'),
-          onPressed: () {
+          onPressed: () async {
             final pkgs = [...cfg.instagramDirectPackages];
             if (pkgs.contains('com.instagram.basel')) {
-              if (!_canRelaxUnderInvincibleMode(context, ref)) return;
+              if (!await _canRelaxUnderInvincibleMode(context, ref)) return;
               pkgs.remove('com.instagram.basel');
             } else {
               pkgs.add('com.instagram.basel');
@@ -773,9 +846,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           subtitleText:
               "Separate control from Instagram Direct-only. Blocks selected chat apps outside window.",
           switchValue: cfg.scheduledChatEnabled,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.scheduledChatEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(cfg.copyWith(
@@ -787,11 +860,12 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.mid,
           titleText: "Window start",
           trailing: StyledText(_fmtTod(cfg.chatWindowStartTod), fontSize: 14),
-          onPressed: () {
+          onPressed: () async {
             if (cfg.scheduledChatEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
+            if (!context.mounted) return;
             _pickTime(
               cfg.chatWindowStartTod,
               (tod) => notifier.update(cfg.copyWith(chatWindowStartTod: tod)),
@@ -802,11 +876,12 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.bottom,
           titleText: "Window end",
           trailing: StyledText(_fmtTod(cfg.chatWindowEndTod), fontSize: 14),
-          onPressed: () {
+          onPressed: () async {
             if (cfg.scheduledChatEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
+            if (!context.mounted) return;
             _pickTime(
               cfg.chatWindowEndTod,
               (tod) => notifier.update(cfg.copyWith(chatWindowEndTod: tod)),
@@ -822,9 +897,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           subtitleText:
               "Allows up to ${cfg.hourlyChatLimitMins} min/hour, strictly capped by each app's daily limit.",
           switchValue: cfg.hourlyChatLimitEnabled,
-          onPressed: () {
+          onPressed: () async {
             if (cfg.hourlyChatLimitEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(cfg.copyWith(
@@ -851,9 +926,9 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                 icon: const Icon(FluentIcons.add_20_regular),
                 onPressed: cfg.hourlyChatLimitMins >= 60
                     ? null
-                    : () {
+                    : () async {
                         if (cfg.hourlyChatLimitEnabled &&
-                            !_canRelaxUnderInvincibleMode(context, ref)) {
+                            !await _canRelaxUnderInvincibleMode(context, ref)) {
                           return;
                         }
                         notifier.update(cfg.copyWith(
@@ -888,12 +963,12 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
                   titleText: entry.value.name,
                   subtitleText: pkg,
                   switchValue: selected,
-                  onPressed: () {
+                  onPressed: () async {
                     final next = [...cfg.chatApps];
                     if (selected) {
                       if ((cfg.scheduledChatEnabled ||
                               cfg.hourlyChatLimitEnabled) &&
-                          !_canRelaxUnderInvincibleMode(context, ref)) {
+                          !await _canRelaxUnderInvincibleMode(context, ref)) {
                         return;
                       }
                       next.remove(pkg);
@@ -923,44 +998,71 @@ class _MorningAnkiTab extends ConsumerStatefulWidget {
   ConsumerState<_MorningAnkiTab> createState() => _MorningAnkiTabState();
 }
 
-class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
+class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab>
+    with WidgetsBindingObserver {
   bool _isInstalled = false;
   bool _hasPermission = false;
   bool _isLocked = false;
   int _dueCount = -1;
   String? _error;
   List<Map<String, dynamic>> _decks = [];
+  bool _checking = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkAnki();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkAnki();
+  }
+
   Future<void> _checkAnki() async {
-    final status = await MethodChannelService.instance.getAnkiStatus();
-    final locked = await MethodChannelService.instance.isMorningAnkiLockActive();
-    final cfg = ref.read(studyConfigProvider);
-    int due = -1;
-    if ((status['isInstalled'] as bool? ?? false) &&
-        (status['hasPermission'] as bool? ?? false) &&
-        (cfg.morningAnkiDeckId > 0 || cfg.morningAnkiDeckName.isNotEmpty)) {
-      due = await MethodChannelService.instance.getAnkiDueCount(
-        deckId: cfg.morningAnkiDeckId,
-        deckName: cfg.morningAnkiDeckName,
-      );
+    if (_checking || !mounted) return;
+    _checking = true;
+    try {
+      final status = await MethodChannelService.instance.getAnkiStatus();
+      if (!mounted) return;
+      final cfg = ref.read(studyConfigProvider);
+      int due = -1;
+      if ((status['isInstalled'] as bool? ?? false) &&
+          (status['hasPermission'] as bool? ?? false) &&
+          (cfg.morningAnkiDeckId > 0 || cfg.morningAnkiDeckName.isNotEmpty)) {
+        due = await MethodChannelService.instance.getAnkiDueCount(
+          deckId: cfg.morningAnkiDeckId,
+          deckName: cfg.morningAnkiDeckName,
+        );
+      }
+      final locked = await MethodChannelService.instance.isMorningAnkiLockActive();
+      if (!mounted) return;
+      setState(() {
+        _isInstalled = status['isInstalled'] as bool? ?? false;
+        _hasPermission = status['hasPermission'] as bool? ?? false;
+        _decks = ((status['decks'] as List?) ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        _error = status['error'] as String?;
+        _isLocked = locked;
+        _dueCount = due;
+      });
+    } catch (error) {
+      debugPrint('Anki status check failed: $error');
+      if (mounted) setState(() {
+        _error = 'Could not verify AnkiDroid. Check database access and refresh.';
+        _dueCount = -1;
+      });
+    } finally {
+      _checking = false;
     }
-    if (!mounted) return;
-    setState(() {
-      _isInstalled = status['isInstalled'] as bool? ?? false;
-      _hasPermission = status['hasPermission'] as bool? ?? false;
-      _decks = ((status['decks'] as List?) ?? [])
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .toList();
-      _error = status['error'] as String?;
-      _isLocked = locked;
-      _dueCount = due;
-    });
   }
 
   @override
@@ -1015,7 +1117,7 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                     icon: const Icon(FluentIcons.lock_open_20_regular),
                     label: const Text("Turn Off Anki Gate"),
                     onPressed: () async {
-                      if (!_canRelaxUnderInvincibleMode(context, ref)) return;
+                      if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) return;
                       final ok = await MethodChannelService.instance
                           .setMorningAnkiLockActive(false);
                       if (!ok && context.mounted) {
@@ -1042,7 +1144,7 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
           switchValue: cfg.morningPlannerEnabled,
           onPressed: () async {
             if (cfg.morningPlannerEnabled &&
-                !_canRelaxUnderInvincibleMode(context, ref)) {
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
               return;
             }
             notifier.update(cfg.copyWith(
@@ -1080,7 +1182,7 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
           switchValue: cfg.morningAnkiMandatory,
           onPressed: () async {
             if (cfg.morningAnkiMandatory) {
-              if (!_canRelaxUnderInvincibleMode(context, ref)) return;
+              if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) return;
               final unlocked = await MethodChannelService.instance
                   .setMorningAnkiLockActive(false);
               if (!unlocked && context.mounted) {
@@ -1105,13 +1207,19 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 StyledText(
-                  _isInstalled && _hasPermission
+                    _error ?? (_isInstalled && _hasPermission && _decks.isNotEmpty
                       ? "Connected to AnkiDroid (${_decks.length} decks)"
-                      : (_error ?? "AnkiDroid unavailable"),
+                      : "AnkiDroid unavailable"),
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                 ),
                 const SizedBox(height: 8),
+                if (_isInstalled && !_hasPermission)
+                  const StyledText(
+                    "If Android does not show a permission dialog, use Mindful App Info > Permissions. Also enable database access in AnkiDroid settings.",
+                    fontSize: 13,
+                    isSubtitle: true,
+                  ),
                 Wrap(
                   spacing: 8,
                   children: [
@@ -1125,26 +1233,37 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                         icon: const Icon(FluentIcons.key_20_regular),
                         label: const Text("Grant Anki Permission"),
                         onPressed: () async {
-                          await MethodChannelService.instance
+                          final opened = await MethodChannelService.instance
                               .requestAnkiPermission();
-                          await Future.delayed(
-                            const Duration(milliseconds: 800),
-                          );
+                          if (!opened && context.mounted) {
+                            context.showSnackAlert("Could not open Anki permission settings.");
+                          }
                           await _checkAnki();
                         },
                       ),
-                    if (!_isInstalled || !_hasPermission)
+                    if (!_isInstalled || !_hasPermission || _decks.isEmpty || _dueCount < 0)
                       TextButton(
-                        onPressed: () {
-                          context.showSnackAlert(
-                            "Install AnkiDroid & grant Mindful database access to enable strict Anki locking.",
-                          );
+                        onPressed: () async {
+                          if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) return;
+                          final ok = await MethodChannelService.instance
+                              .setMorningAnkiLockActive(false);
+                          if (!context.mounted) return;
+                          if (!ok) {
+                            context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+                            return;
+                          }
+                          await notifier.update(ref.read(studyConfigProvider)
+                              .copyWith(morningAnkiMandatory: false));
+                          await _checkAnki();
                         },
-                        child: const Text("Setup Help / Skip for now"),
+                        child: const Text("Skip Anki gate for now"),
                       ),
                     if (!_isLocked &&
                         _isInstalled &&
                         _hasPermission &&
+                        cfg.morningPlannerEnabled &&
+                        cfg.morningAnkiMandatory &&
+                        _dueCount > 0 &&
                         (cfg.morningAnkiDeckId > 0 ||
                             cfg.morningAnkiDeckName.isNotEmpty))
                       FilledButton.icon(
@@ -1157,8 +1276,11 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                             );
                             return;
                           }
-                          await MethodChannelService.instance
+                          final started = await MethodChannelService.instance
                               .setMorningAnkiLockActive(true);
+                          if (!started && context.mounted) {
+                            context.showSnackAlert("Anki gate could not start. Refresh the selected deck and check setup.");
+                          }
                           await _checkAnki();
                         },
                       ),
@@ -1185,10 +1307,19 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab> {
                   trailing: selected
                       ? const Icon(FluentIcons.checkmark_circle_20_filled)
                       : null,
-                  onPressed: () => notifier.update(cfg.copyWith(
-                    morningAnkiDeckId: id,
-                    morningAnkiDeckName: name,
-                  )),
+                  onPressed: () async {
+                    if (cfg.morningAnkiMandatory &&
+                        (cfg.morningAnkiDeckId > 0 || cfg.morningAnkiDeckName.isNotEmpty) &&
+                        !selected &&
+                        !await _canRelaxUnderInvincibleMode(context, ref)) {
+                      return;
+                    }
+                    final saved = await notifier.update(cfg.copyWith(
+                      morningAnkiDeckId: id,
+                      morningAnkiDeckName: name,
+                    ));
+                    if (saved) await _checkAnki();
+                  },
                 );
               },
               childCount: _decks.length,
@@ -1213,6 +1344,7 @@ class _DailyTodoTab extends ConsumerStatefulWidget {
 
 class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   final _taskController = TextEditingController();
+  bool _adding = false;
 
   @override
   void dispose() {
@@ -1220,11 +1352,21 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     super.dispose();
   }
 
-  void _addTask() {
+  Future<void> _addTask() async {
     final text = _taskController.text.trim();
-    if (text.isEmpty) return;
-    ref.read(dailyTodosProvider.notifier).addTask(text);
-    _taskController.clear();
+    if (text.isEmpty || _adding) return;
+    _adding = true;
+    try {
+      final saved = await ref.read(dailyTodosProvider.notifier).addTask(text);
+      if (!mounted) return;
+      if (saved && _taskController.text.trim() == text) {
+        _taskController.clear();
+      } else if (!saved) {
+        context.showSnackAlert("Task could not be saved. Please try again.");
+      }
+    } finally {
+      _adding = false;
+    }
   }
 
   @override
@@ -1296,13 +1438,20 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                         tooltip: "Start Focus",
                         icon: const Icon(FluentIcons.play_20_regular),
                         onPressed: () async {
-                          await ref.read(pomodoroProvider.notifier).start();
+                          final focus = ref.read(focusModeProvider.notifier);
+                          await focus.ready;
+                          if (!context.mounted) return;
+                          final pomo = ref.read(pomodoroProvider);
                           final focusState = ref.read(focusModeProvider);
-                          if (focusState.activeSession.value == null &&
-                              focusState.focusProfile.distractingApps.isNotEmpty) {
-                            await ref
-                                .read(focusModeProvider.notifier)
-                                .startNewSession();
+                          final isRunning = pomo.phase == PomodoroPhase.work ||
+                              pomo.phase == PomodoroPhase.breakTime;
+                          if (!isRunning) {
+                            if (focusState.activeSession.value != null) {
+                              context.showSnackAlert("Finish the existing Focus session before starting Pomodoro.");
+                              return;
+                            }
+                            final started = await ref.read(pomodoroProvider.notifier).start(focus: focus);
+                            if (!started || !context.mounted) return;
                           }
                           if (!context.mounted) return;
                           final controller = TabControllerProvider.maybeOf(context);

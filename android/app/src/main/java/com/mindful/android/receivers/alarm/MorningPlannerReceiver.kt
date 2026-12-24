@@ -30,7 +30,28 @@ class MorningPlannerReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_MORNING_PLANNER) return
-        val studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+        val pending = goAsync()
+        val appContext = context.applicationContext
+        // A third-party ContentProvider may block. Never query it on the receiver main thread.
+        Thread {
+            try {
+                runPlanner(appContext)
+            } catch (e: Exception) {
+                Log.e(TAG, "Morning Planner failed", e)
+            } finally {
+                try {
+                    AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(appContext)
+                } finally {
+                    pending.finish()
+                }
+            }
+        }.start()
+    }
+
+    private fun runPlanner(context: Context) {
+        val configJson = SharedPrefsHelper.getSetStudyConfigJson(context, null)
+        val generation = SharedPrefsHelper.getMorningAnkiLockGeneration(context)
+        val studyConfig = StudyConfig.fromJson(configJson)
         if (!studyConfig.morningPlannerEnabled) return
 
         Log.d(TAG, "onReceive: Triggering Morning Planner prompt")
@@ -50,19 +71,19 @@ class MorningPlannerReceiver : BroadcastReceiver() {
                     studyConfig.morningAnkiDeckId,
                     studyConfig.morningAnkiDeckName,
                 )
-                SharedPrefsHelper.getSetAnkiLastDueCount(context, due)
+                // Disabling/changing the gate during a pending database query wins.
+                if (!SharedPrefsHelper.applyScheduledMorningAnkiDueCount(
+                        context, generation, configJson, due, todayKey
+                    )) return
                 if (due > 0) {
-                    SharedPrefsHelper.setMorningAnkiLockActive(context, true)
                     body = "Complete your Anki deck ($due due cards) to unlock your device."
                     val conn = SafeServiceConnection(context, MindfulTrackerService::class.java)
                     conn.setOnConnectedCallback { service ->
-                        service.getRestrictionManager.refreshStudyConfig()
+                        service.refreshStudyConfig()
                         conn.unBindService()
                     }
                     conn.startAndBind()
                 } else if (due == 0) {
-                    SharedPrefsHelper.getSetAnkiUnlockedDateKey(context, todayKey)
-                    SharedPrefsHelper.setMorningAnkiLockActive(context, false)
                     body = "Your Anki deck is already done today!"
                 } else {
                     // AnkiDroid unavailable or permission missing -> prompt setup instead of soft-locking
@@ -89,7 +110,5 @@ class MorningPlannerReceiver : BroadcastReceiver() {
                 .build()
         )
 
-        // Reschedule for tomorrow
-        AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
     }
 }

@@ -2,14 +2,24 @@ package com.mindful.android.services.tracking
 
 import android.app.Service
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.WorkerThread
 import com.mindful.android.AppConstants
 import com.mindful.android.R
+import com.mindful.android.enums.RestrictionType
 import com.mindful.android.generics.ServiceBinder
+import com.mindful.android.helpers.device.AnkiHelper
 import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
+import com.mindful.android.models.AppRestriction
+import com.mindful.android.models.RestrictionGroup
+import com.mindful.android.models.StudyConfig
+import com.mindful.android.receivers.alarm.OfflineLearningExpiryReceiver
+import com.mindful.android.utils.DateTimeUtils
+import java.util.concurrent.Executors
 
 class MindfulTrackerService : Service() {
     companion object {
@@ -26,29 +36,117 @@ class MindfulTrackerService : Service() {
 
     private lateinit var launchTrackingManager: LaunchTrackingManager
     val getLaunchTrackingManager get() = launchTrackingManager
+    private val handler = Handler(Looper.getMainLooper())
+    private val offlineExpiry = Runnable { refreshStudyConfig() }
+    private val ankiExecutor = Executors.newSingleThreadExecutor()
+    private var ankiQueryInFlight = false
+    private val ankiCheck = object : Runnable {
+        override fun run() {
+            if (trackingDisposed) return
+            if (!SharedPrefsHelper.isMorningAnkiLockActive(this@MindfulTrackerService)) {
+                overlayManager.dismissOverlayOfType(RestrictionType.MORNING_ANKI)
+                launchTrackingManager.reInvokeLastLaunchEvent()
+                return
+            }
+            if (ankiQueryInFlight) return
+            val context = applicationContext
+            val configJson = SharedPrefsHelper.getSetStudyConfigJson(context, null)
+            val config = StudyConfig.fromJson(configJson)
+            val generation = SharedPrefsHelper.getMorningAnkiLockGeneration(context)
+            if (!config.morningPlannerEnabled || !config.morningAnkiMandatory) return
+            ankiQueryInFlight = true
+            ankiExecutor.execute {
+                val due = try {
+                    AnkiHelper.getDueCountForDeck(context, config.morningAnkiDeckId, config.morningAnkiDeckName)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Anki completion check failed", e)
+                    -1
+                }
+                handler.post {
+                    ankiQueryInFlight = false
+                    if (trackingDisposed) return@post
+                    val completed = SharedPrefsHelper.applyMorningAnkiDueCount(
+                            context, generation, configJson, due, DateTimeUtils.todayDateKey()
+                        )
+                    if (completed || !SharedPrefsHelper.isMorningAnkiLockActive(context)) {
+                        refreshStudyConfig()
+                    } else {
+                        scheduleAnkiCheck()
+                    }
+                }
+            }
+        }
+    }
+    @Volatile
+    private var trackingDisposed = false
 
     override fun onCreate() {
-        overlayManager = OverlayManager(this)
-        reminderManager = ReminderManager(overlayManager, ::onNewAppLaunch)
+        overlayManager = OverlayManager(this) {
+            launchTrackingManager.onExplicitMindfulNavigation()
+        }
+        reminderManager = ReminderManager(overlayManager) { packageName ->
+            launchTrackingManager.recheckIfCurrent(packageName)
+        }
         restrictionManager = RestrictionManager(this, ::stopIfNoUsage)
         launchTrackingManager = LaunchTrackingManager(
             context = this,
             onNewAppLaunched = ::onNewAppLaunch,
+            ignoreLaunch = { it == packageName && overlayManager.isStrictOverlayShowing() },
             dismissOverlay = { overlayManager.dismissSheetOverlay() },
-            cancelReminders = { reminderManager.cancelReminders() },
+            cancelReminders = {
+                restrictionManager.finishHourlyObservation()
+                reminderManager.cancelReminders()
+            },
         )
+        launchTrackingManager.start()
+        scheduleOfflineExpiry()
+        scheduleAnkiCheck()
         super.onCreate()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
 
-        if (intent?.action == ServiceBinder.ACTION_START_MINDFUL_SERVICE) {
+        if (intent?.action == ServiceBinder.ACTION_START_MINDFUL_SERVICE ||
+            (intent == null && !restrictionManager.isIdle)
+        ) {
             startFgService()
             return START_STICKY
         }
 
         stopIfNoUsage()
         return START_NOT_STICKY
+    }
+
+    fun refreshStudyConfig(checkIdle: Boolean = true) {
+        scheduleOfflineExpiry()
+        scheduleAnkiCheck()
+        if (!SharedPrefsHelper.isMorningAnkiLockActive(this)) {
+            overlayManager.dismissOverlayOfType(RestrictionType.MORNING_ANKI)
+        }
+        restrictionManager.refreshStudyConfig(checkIdle)
+        if (!trackingDisposed) launchTrackingManager.reInvokeLastLaunchEvent()
+    }
+
+    private fun scheduleAnkiCheck() {
+        handler.removeCallbacks(ankiCheck)
+        if (!trackingDisposed && !ankiQueryInFlight && SharedPrefsHelper.isMorningAnkiLockActive(this)) {
+            handler.postDelayed(ankiCheck, 5_000L)
+        }
+    }
+
+    private fun scheduleOfflineExpiry() {
+        handler.removeCallbacks(offlineExpiry)
+        val remaining = SharedPrefsHelper.getOfflineLearningRemainingMs(this)
+        if (remaining > 0L) {
+            handler.postDelayed(offlineExpiry, remaining)
+        } else {
+            if (SharedPrefsHelper.getOfflineLearningEndWallMs(this) > 0L ||
+                SharedPrefsHelper.getOfflineLearningEndElapsedMs(this) > 0L
+            ) {
+                OfflineLearningExpiryReceiver.finish(this)
+            }
+            overlayManager.dismissOverlayOfType(RestrictionType.OFFLINE_LEARNING)
+        }
     }
 
     private fun startFgService() {
@@ -67,32 +165,42 @@ class MindfulTrackerService : Service() {
     }
 
     fun onMidnightReset() {
-        restrictionManager.resetCache()
-        overlayManager.dismissSheetOverlay()
-        val reminderAwaiting = reminderManager.cancelReminders()
+        launchTrackingManager.runOnTrackingThread {
+            restrictionManager.resetCache()
+            overlayManager.dismissSheetOverlay()
+            reminderManager.cancelReminders()
+            // Strict overlays have no reminder timer but must still be re-evaluated at midnight.
+            launchTrackingManager.reInvokeLastLaunchEvent()
+        }
+    }
 
-        // Means app is active but timer is not over and now it is reset so re-launch same event again
-        if (reminderAwaiting) launchTrackingManager.reInvokeLastLaunchEvent()
+    fun updateRestrictions(apps: HashMap<String, AppRestriction>?, groups: HashMap<Int, RestrictionGroup>?) {
+        launchTrackingManager.runOnTrackingThread {
+            restrictionManager.updateRestrictions(apps, groups)
+            launchTrackingManager.reInvokeLastLaunchEvent()
+        }
     }
 
 
     @WorkerThread
-    private fun onNewAppLaunch(packageName: String) {
+    private fun onNewAppLaunch(packageName: String, countLaunch: Boolean) {
+        if (trackingDisposed) return
         try {
-            /// check current restrictions
-            val currentOrFutureState = restrictionManager.isAppRestricted(packageName)
-            Log.d(TAG, "onNewAppLaunch: $packageName's evaluated state => $currentOrFutureState")
-
-            // If the exact same blocked overlay is already showing, keep it steady (no flicker)
-            if (currentOrFutureState != null &&
-                currentOrFutureState.timeLeftMillis <= 0L &&
-                overlayManager.isShowingFor(packageName, currentOrFutureState.type)
-            ) {
+            // Focusable strict overlays report Mindful's own package as the active window.
+            if (packageName == this.packageName && overlayManager.isStrictOverlayShowing()) {
                 return
             }
 
+            /// check current restrictions
+            restrictionManager.finishHourlyObservation()
+            val currentOrFutureState = restrictionManager.isAppRestricted(packageName, countLaunch)
+            Log.d(TAG, "onNewAppLaunch: $packageName's evaluated state => $currentOrFutureState")
+
             reminderManager.cancelReminders()
-            overlayManager.dismissSheetOverlay()
+            if (currentOrFutureState == null || currentOrFutureState.timeLeftMillis > 0L) {
+                overlayManager.dismissSheetOverlay()
+                restrictionManager.startHourlyObservation(packageName)
+            }
 
             currentOrFutureState?.let {
                 /// Already restricted
@@ -117,9 +225,14 @@ class MindfulTrackerService : Service() {
     }
 
     private fun stopIfNoUsage() {
-        if (restrictionManager.isIdle) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { stopIfNoUsage() }
+            return
+        }
+        if (restrictionManager.isIdle && !trackingDisposed) {
             Log.d(TAG, "Service no longer needed, stopping")
-            launchTrackingManager.dispose()
+            // A bound service may be reused after stopSelf. Dispose its tracker only onDestroy.
+            restrictionManager.finishHourlyObservation()
             reminderManager.cancelReminders()
             overlayManager.dismissSheetOverlay()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -128,6 +241,14 @@ class MindfulTrackerService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (!trackingDisposed) {
+            trackingDisposed = true
+            ankiExecutor.shutdownNow()
+            launchTrackingManager.dispose()
+        }
+        reminderManager.cancelReminders()
+        overlayManager.dispose()
         Log.d(TAG, "onDestroy: TRACKER service destroyed successfully")
         super.onDestroy()
     }

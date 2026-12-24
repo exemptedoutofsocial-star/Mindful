@@ -2,14 +2,27 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      initialize_debug_keystore:
+        description: 'Create a NEW signing key only if no existing key can be recovered (may require reinstall)'
+        type: boolean
+        default: false
   push:
     branches:
       - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mindful-debug-apk-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   build-apk:
     name: Build Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 35
 
     steps:
       - name: Checkout code
@@ -32,29 +45,113 @@ jobs:
         run: flutter --version
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          flutter pub get
+          git diff --exit-code -- pubspec.lock
 
       - name: Generate localizations
         run: flutter gen-l10n
 
       - name: Run Flutter analyzer
-        continue-on-error: true
-        run: flutter analyze
+        run: flutter analyze --fatal-infos --fatal-warnings
+
+      - name: Run Flutter tests
+        run: flutter test
 
       - name: Restore persistent debug keystore
-        uses: actions/cache@v4
+        id: debug-keystore-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: mindful-debug-keystore-v1
+
+      - name: Prepare and verify debug signing key
+        id: debug-signing
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.MINDFUL_DEBUG_KEYSTORE_BASE64 }}
+          EXPECTED_CERT_SHA256: ${{ vars.MINDFUL_DEBUG_CERT_SHA256 }}
+          INITIALIZE_KEY: ${{ inputs.initialize_debug_keystore }}
+          CACHE_HIT: ${{ steps.debug-keystore-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$HOME/.android"
+          key="$HOME/.android/debug.keystore"
+          fingerprint() {
+            keytool -exportcert -alias androiddebugkey -keystore "$1" -storepass android | sha256sum | cut -d ' ' -f 1
+          }
+          generated=false
+          if [[ -n "$DEBUG_KEYSTORE_BASE64" ]]; then
+            recovered="$RUNNER_TEMP/mindful-debug.keystore"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$recovered"
+            recovered_fingerprint=$(fingerprint "$recovered")
+            if [[ "$CACHE_HIT" == true ]] && [[ "$(fingerprint "$key")" != "$recovered_fingerprint" ]]; then
+              echo '::error::Recovered signing key differs from cached key. Resolve the signing identity before building.'
+              exit 1
+            fi
+            mv "$recovered" "$key"
+          elif [[ "$CACHE_HIT" != true ]]; then
+            if [[ "$INITIALIZE_KEY" != true || "$GITHUB_REF" != refs/heads/main ]]; then
+              echo '::error::Debug signing key missing. Restore MINDFUL_DEBUG_KEYSTORE_BASE64 or intentionally initialize a new key through Run workflow on main. A new key may not update an installed APK.'
+              exit 1
+            fi
+            # Ignore a runner-provided key; only the exact cache or supplied key is trusted.
+            rm -f "$key"
+            keytool -genkeypair -keystore "$key" -storepass android -alias androiddebugkey -keypass android \
+              -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000 -storetype JKS -noprompt
+            generated=true
+          fi
+          digest=$(fingerprint "$key")
+          expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          if [[ -n "$expected" && "$digest" != "$expected" ]]; then
+            echo '::error::Debug certificate does not match MINDFUL_DEBUG_CERT_SHA256.'
+            exit 1
+          fi
+          echo "Signing certificate SHA-256: $digest"
+          echo "certificate=$digest" >> "$GITHUB_OUTPUT"
+          echo "generated=$generated" >> "$GITHUB_OUTPUT"
+
+      - name: Save newly initialized debug keystore
+        if: steps.debug-signing.outputs.generated == 'true'
+        uses: actions/cache/save@v4
         with:
           path: ~/.android/debug.keystore
           key: mindful-debug-keystore-v1
 
       - name: Build Debug APK (updateable in-place)
         run: |
-          BUILD_NUM=$((120 + ${{ github.run_number }}))
-          flutter build apk --debug --build-number=$BUILD_NUM
+          BUILD_NUM=$((120 + GITHUB_RUN_NUMBER))
+          flutter build apk --debug --no-pub --build-number="$BUILD_NUM"
+
+      - name: Verify Kotlin debug compilation
+        working-directory: android
+        run: ./gradlew :app:compileDebugKotlin --no-daemon
+
+      - name: Verify APK signature and version
+        env:
+          EXPECTED_CERT_SHA256: ${{ steps.debug-signing.outputs.certificate }}
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK not found}}"
+          signer=$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          test -n "$signer"
+          certs=$("$signer" verify --print-certs "$apk")
+          printf '%s\n' "$certs"
+          digest=$(printf '%s\n' "$certs" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')
+          test "$digest" = "$EXPECTED_CERT_SHA256"
+          badging=$("$(dirname "$signer")/aapt" dump badging "$apk")
+          package_line=$(printf '%s\n' "$badging" | sed -n '1p')
+          [[ "$package_line" == *"name='com.mindful.android.debug'"* ]]
+          [[ "$package_line" == *"versionCode='$((120 + GITHUB_RUN_NUMBER))'"* ]]
+          (cd "$(dirname "$apk")" && sha256sum app-debug.apk > app-debug.apk.sha256)
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: mindful-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          path: |
+            build/app/outputs/flutter-apk/app-debug.apk
+            build/app/outputs/flutter-apk/app-debug.apk.sha256
+          if-no-files-found: error
           retention-days: 14

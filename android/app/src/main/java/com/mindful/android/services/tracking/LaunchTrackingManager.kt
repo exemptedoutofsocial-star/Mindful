@@ -4,13 +4,17 @@ import android.app.Service.USAGE_STATS_SERVICE
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.app.KeyguardManager
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.WorkerThread
 import com.mindful.android.receivers.AccessibilityReceiver
 import com.mindful.android.receivers.DeviceLockUnlockReceiver
+import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.services.accessibility.MindfulAccessibilityService
 import com.mindful.android.utils.Utils
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -18,7 +22,8 @@ import java.util.concurrent.TimeUnit
 
 class LaunchTrackingManager(
     private val context: Context,
-    private val onNewAppLaunched: (packageName: String) -> Unit,
+    private val onNewAppLaunched: (packageName: String, countLaunch: Boolean) -> Unit,
+    private val ignoreLaunch: (String) -> Boolean,
     private val dismissOverlay: () -> Unit,
     private val cancelReminders: () -> Unit,
 ) {
@@ -29,28 +34,46 @@ class LaunchTrackingManager(
         private const val TIMER_RATE: Long = 750
     }
 
-    private val executorService: ScheduledExecutorService = Executors.newScheduledThreadPool(2)
+    private val executorService: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
+    private fun submitIfRunning(action: () -> Unit) {
+        try {
+            executorService.execute { action() }
+        } catch (_: RejectedExecutionException) {
+            // Service has already been destroyed.
+        }
+    }
+    internal fun runOnTrackingThread(action: () -> Unit) = submitIfRunning(action)
     private val lockUnlockReceiver = DeviceLockUnlockReceiver { isUnlocked ->
-        if (isUnlocked) onDeviceUnlocked() else onDeviceLocked()
+        submitIfRunning { if (isUnlocked) onDeviceUnlocked() else onDeviceLocked() }
     }
     private val accessibilityReceiver = AccessibilityReceiver(
-        onNewAppLaunched = { executorService.submit { invokeNewAppLaunched(it) } },
+        onNewAppLaunched = { submitIfRunning { invokeNewAppLaunched(it) } },
         onServiceStatusChanged = { isActive ->
-            isManualTrackingOn = !isActive
-            if (isActive) onDeviceLocked() else onDeviceUnlocked()
+            submitIfRunning {
+                isManualTrackingOn = !isActive
+                // Accessibility taking over is not a screen lock. Do not clear active
+                // restrictions or timers merely because the tracking source changed.
+                if (isActive) {
+                    periodicTaskHandle?.cancel(false)
+                    periodicTaskHandle = null
+                } else if (deviceUnlocked) {
+                    onDeviceUnlocked()
+                }
+            }
         },
     )
 
     private var periodicTaskHandle: ScheduledFuture<*>? = null
     private var usageStatsManager: UsageStatsManager? = null
     private var isManualTrackingOn: Boolean = true
+    private var deviceUnlocked = false
+    @Volatile
     private var isTrackingPaused: Boolean = false
 
     private var lastUsageQueryTimestamp = System.currentTimeMillis()
     private var lastLaunchedApp = ""
     // Keyed by "packageName/className" so Activity A pausing doesn't drop Activity B of the same app
     private val activeActivities = LinkedHashMap<String, String>()
-    private var lastActiveSnapshot: Set<String> = emptySet()
 
     /** Returns a snapshot of all currently visible/resumed packages (split-screen safe). */
     fun getActiveAppsSnapshot(): Set<String> =
@@ -61,13 +84,19 @@ class LaunchTrackingManager(
         lockUnlockReceiver.register(context)
         accessibilityReceiver.register(context)
 
-        // Start tracking
-        onDeviceUnlocked()
+    }
+
+    // The owning service must finish assigning its manager before callbacks can run.
+    fun start() = submitIfRunning {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (power.isInteractive && !keyguard.isKeyguardLocked) onDeviceUnlocked()
     }
 
 
     @WorkerThread
     private fun onDeviceUnlocked() {
+        deviceUnlocked = true
         // Check if accessibility is already running
         isManualTrackingOn =
             !Utils.isServiceRunning(context, MindfulAccessibilityService::class.java)
@@ -87,11 +116,15 @@ class LaunchTrackingManager(
         }
 
         Log.d(TAG, "onDeviceUnlocked: Usage tracking started (isManual=$isManualTrackingOn)")
-        executorService.submit { invokeNewAppLaunched(lastLaunchedApp) }
+        // Rebuild the active activity snapshot rather than enforcing a stale foreground app.
+        synchronized(activeActivities) { activeActivities.clear() }
+        lastLaunchedApp = ""
+        findLaunchedApp(6 * 60 * 60 * 1000L, countLaunch = false)
     }
 
     @WorkerThread
     private fun onDeviceLocked() {
+        deviceUnlocked = false
         periodicTaskHandle?.cancel(true)
         periodicTaskHandle = null
 
@@ -106,7 +139,8 @@ class LaunchTrackingManager(
      * @param msInPastFromLastCheck  past millis from the last check
      */
     @WorkerThread
-    private fun findLaunchedApp(msInPastFromLastCheck: Long = 0L) {
+    private fun findLaunchedApp(msInPastFromLastCheck: Long = 0L, countLaunch: Boolean = true) {
+        if (!deviceUnlocked) return
         // Initialize usage states manager
         if (usageStatsManager == null) {
             usageStatsManager =
@@ -114,7 +148,7 @@ class LaunchTrackingManager(
         }
 
         val timeNow = System.currentTimeMillis()
-        val start = lastUsageQueryTimestamp - msInPastFromLastCheck
+        val start = (lastUsageQueryTimestamp - msInPastFromLastCheck).coerceAtMost(timeNow)
         lastUsageQueryTimestamp = timeNow
 
         val usageEvents = usageStatsManager?.queryEvents(start, timeNow)
@@ -142,17 +176,15 @@ class LaunchTrackingManager(
             }
         }
 
-        // Only notify when the visible package set actually changes (prevents 750ms spam loop!)
+        // Switching between two already-visible split-screen apps does not change the set.
+        // Detect the most recently resumed app even when that set is unchanged.
         val snapshot = getActiveAppsSnapshot()
-        if (snapshot.isNotEmpty() && snapshot != lastActiveSnapshot) {
-            lastActiveSnapshot = snapshot
+        if (snapshot.isNotEmpty()) {
             // Prefer the most recently resumed app
             val latest = synchronized(activeActivities) { activeActivities.values.lastOrNull() }
             if (latest != null && latest != lastLaunchedApp) {
-                invokeNewAppLaunched(latest)
+                invokeNewAppLaunched(latest, countLaunch)
             }
-        } else if (snapshot.isEmpty()) {
-            lastActiveSnapshot = emptySet()
         }
         Log.d(TAG, "findLaunchedApp: Opened app:$lastLaunchedApp Active apps: $snapshot ")
     }
@@ -160,14 +192,33 @@ class LaunchTrackingManager(
     /**
      * Check and Invoke method when new app is launched and tracking is not paused.
      */
-    private fun invokeNewAppLaunched(packageName: String) {
+    private fun invokeNewAppLaunched(packageName: String, countLaunch: Boolean = true) {
+        if (!deviceUnlocked) return
+        if (ignoreLaunch(packageName)) return
+        val changedPackage = packageName != lastLaunchedApp
         lastLaunchedApp = packageName
-        if (isTrackingPaused || packageName.isEmpty()) return
+        if (packageName.isEmpty()) return
+        if (isTrackingPaused && !SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
+            SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L &&
+            !SharedPrefsHelper.isMorningAnkiLockActive(context)
+        ) return
 
-        onNewAppLaunched.invoke(packageName)
+        onNewAppLaunched.invoke(packageName, countLaunch && changedPackage)
     }
 
-    fun reInvokeLastLaunchEvent() = invokeNewAppLaunched(lastLaunchedApp)
+    fun reInvokeLastLaunchEvent() {
+        submitIfRunning { invokeNewAppLaunched(lastLaunchedApp, false) }
+    }
+
+    fun recheckIfCurrent(packageName: String) {
+        submitIfRunning {
+            if (lastLaunchedApp == packageName) invokeNewAppLaunched(packageName, false)
+        }
+    }
+
+    fun onExplicitMindfulNavigation() {
+        submitIfRunning { invokeNewAppLaunched(context.packageName, false) }
+    }
 
     /**
      * Pauses or resumes app launch tracking.
@@ -175,8 +226,16 @@ class LaunchTrackingManager(
      * @param shouldPause True to pause tracking, false to resume.
      */
     fun pauseResumeTracking(shouldPause: Boolean) {
-        isTrackingPaused = shouldPause
-        if (!shouldPause) invokeNewAppLaunched(lastLaunchedApp)
+        submitIfRunning {
+            val allowed = !SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
+                SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L &&
+                !SharedPrefsHelper.isMorningAnkiLockActive(context)
+            isTrackingPaused = shouldPause && allowed
+            if (isTrackingPaused) {
+                cancelReminders()
+                dismissOverlay()
+            } else invokeNewAppLaunched(lastLaunchedApp, false)
+        }
     }
 
     /**
@@ -184,7 +243,7 @@ class LaunchTrackingManager(
      * Show overlay if that app is marked as distracting bedtime app.
      */
     fun detectActiveAppForBedtime() {
-        findLaunchedApp(6 * 60 * 60 * 1000)
+        submitIfRunning { findLaunchedApp(6 * 60 * 60 * 1000L, countLaunch = false) }
     }
 
     fun dispose() {

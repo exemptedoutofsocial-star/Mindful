@@ -17,9 +17,13 @@ import android.content.SharedPreferences
 import android.content.SharedPreferences.OnSharedPreferenceChangeListener
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityEvent.TYPE_VIEW_SCROLLED
+import android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED
+import android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
 import android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED
 import android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
 import android.view.accessibility.AccessibilityNodeInfo
@@ -39,9 +43,11 @@ import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.Wellbeing
 import com.mindful.android.receivers.DeviceAppsChangedReceiver
 import com.mindful.android.utils.ThreadUtils
-import com.mindful.android.utils.executors.Throttler
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * An AccessibilityService that monitors app usage and blocks access to specified content based on user settings.
@@ -67,17 +73,36 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             TYPE_VIEW_SCROLLED
         )
 
-        private val browserPackages = mutableSetOf<String>()
-        private val shortsPlatformPackages = mutableSetOf<String>()
-        private val devicePlatformPackages = mutableSetOf<String>()
-        private val studyInstagramPackages = mutableSetOf<String>()
-        private val studyYoutubePackages = mutableSetOf<String>()
+        private val browserPackages = ConcurrentHashMap.newKeySet<String>()
+        private val shortsPlatformPackages = ConcurrentHashMap.newKeySet<String>()
+        private val devicePlatformPackages = ConcurrentHashMap.newKeySet<String>()
+        private val studyInstagramPackages = ConcurrentHashMap.newKeySet<String>()
+        private val studyYoutubePackages = ConcurrentHashMap.newKeySet<String>()
     }
 
 
-    // Fixed thread pool for parallel event processing
-    private val executorService: ExecutorService = Executors.newFixedThreadPool(4)
-    private val throttler: Throttler = Throttler(500L)
+    // Preserve event order; study checks and app-launch tracking share state.
+    private val executorService: ExecutorService = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue<Runnable>(16),
+        ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
+    private var lastBlockElapsed = -500L
+    private val metadataHandler = Handler(Looper.getMainLooper())
+    private var retryPackage: String? = null
+    private data class EventTarget(val packageName: String, val windowId: Int)
+    private val processingTarget = ThreadLocal<EventTarget>()
+    @Volatile private var destroyed = false
+    private var pendingContentPackage: String? = null
+    private val contentCheck = Runnable {
+        val target = pendingContentPackage
+        pendingContentPackage = null
+        if (target != null && !destroyed) enqueueEvent(target, null, null)
+    }
+    private val metadataRetry = Runnable {
+        val target = retryPackage
+        retryPackage = null
+        if (target != null && !destroyed) enqueueEvent(target, null, null)
+    }
     private val deviceAppsChangedReceiver: DeviceAppsChangedReceiver =
         DeviceAppsChangedReceiver(onAppsChanged = { refreshServiceConfig() })
 
@@ -88,8 +113,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private lateinit var deviceFeaturesManager: DeviceFeaturesManager
     private lateinit var trackingManager: TrackingManager
 
-    private var wellbeing = Wellbeing()
-    private var studyConfig = StudyConfig()
+    @Volatile private var wellbeing = Wellbeing()
+    @Volatile private var studyConfig = StudyConfig()
 
     override fun onCreate() {
         super.onCreate()
@@ -104,7 +129,16 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         )
         studyContentManager = StudyContentManager(
             context = this,
-            onBlocked = { _, detail -> goBackWithToast(customMessage = detail) }
+            onBlocked = { _, detail -> goBackWithToast(customMessage = detail) },
+            onMetadataPending = { target ->
+                metadataHandler.post {
+                    if (!destroyed && retryPackage != target) {
+                        metadataHandler.removeCallbacks(metadataRetry)
+                        retryPackage = target
+                        metadataHandler.postDelayed(metadataRetry, 500L)
+                    }
+                }
+            }
         )
         browserManager = BrowserManager(
             context = this,
@@ -144,6 +178,12 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     }
 
     override fun onServiceConnected() {
+        // Redirects, tab switches, and inbox/feed transitions can occur without a
+        // window-state event. Coalesce these noisier events below rather than missing them.
+        serviceInfo?.let { info ->
+            info.eventTypes = info.eventTypes or TYPE_WINDOW_CONTENT_CHANGED or TYPE_VIEW_FOCUSED
+            serviceInfo = info
+        }
         refreshServiceConfig()
         trackingManager.stopManualTracking()
         Log.d(TAG, "onCreate: Accessibility service started successfully")
@@ -152,28 +192,56 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         try {
-            // If not desired event or executor is shutdown, then just return
-            if (!desiredEvents.contains(event.eventType) || executorService.isShutdown) return
+            if (destroyed || executorService.isShutdown) return
+            val eventPackageName = event.packageName?.toString() ?: return
+            if (event.eventType == TYPE_WINDOW_CONTENT_CHANGED || event.eventType == TYPE_VIEW_FOCUSED) {
+                val relevant = eventPackageName in SETTINGS_PACKAGES ||
+                    (studyConfig.youtubeStudyEnabled && eventPackageName in studyYoutubePackages) ||
+                    (studyConfig.instagramDirectOnlyEnabled && eventPackageName in studyInstagramPackages) ||
+                    (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive && eventPackageName in browserPackages)
+                if (!relevant) return
+                if (pendingContentPackage == null) metadataHandler.postDelayed(contentCheck, 150L)
+                pendingContentPackage = eventPackageName
+                return
+            }
+            if (!desiredEvents.contains(event.eventType)) return
+            val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
+            // Only Reddit needs the original node. Other study checks use a fresh root.
+            val eventSource = if (eventPackageName == REDDIT_PACKAGE) event.source else null
+            enqueueEvent(eventPackageName, eventClassName, eventSource, event.windowId)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to queue accessibility event", e)
+        }
+    }
 
+    private fun enqueueEvent(
+        eventPackageName: String,
+        eventClassName: String?,
+        eventSource: AccessibilityNodeInfo?,
+        eventWindowId: Int? = null,
+    ) {
+        if (destroyed || executorService.isShutdown) return
+        try {
             executorService.submit {
-                // Determine package and event source node (null-safe)
-                val eventPackageName = event.packageName?.toString() ?: return@submit
-                val eventClassName = event.className?.toString()
-                val node = if (eventPackageName == REDDIT_PACKAGE) event.source
-                else rootInActiveWindow ?: event.source
+                try {
+                    val root = rootInActiveWindow
+                    if (root == null || root.packageName?.toString() != eventPackageName) return@submit
+                    val node = if (eventPackageName == REDDIT_PACKAGE) eventSource ?: root else root
+                    processingTarget.set(EventTarget(eventPackageName, root.windowId))
+                    if (eventPackageName !in studyYoutubePackages) studyContentManager.resetYoutubeMetadataRetries()
+                    if (eventPackageName !in studyInstagramPackages) studyContentManager.resetInstagramMetadataRetries()
 
-                node?.let {
                     // Broadcast event
-                    trackingManager.onNewEvent("${it.packageName}")
+                    trackingManager.onNewEvent(eventPackageName)
 
                     // CRITICAL FIX: Always run tamper & time-changer protection for SETTINGS_PACKAGES
                     // whenever Admin, Invincible Mode, Offline Learning, Anki Lock, or Focus is active!
                     if (eventPackageName in SETTINGS_PACKAGES) {
                         deviceFeaturesManager.blockFeatures(
                             packageName = eventPackageName,
-                            node = it,
+                            node = node,
                             wellbeing = wellbeing.copy(),
-                            eventClassName = eventClassName,
+                            eventClassName = eventClassName.takeIf { eventWindowId == root.windowId },
                         )
                     }
 
@@ -181,15 +249,20 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     if (shouldBlockContent() || shouldBlockStudyContent()) {
                         processEventInBackground(
                             packageName = eventPackageName,
-                            node = it,
+                            node = node,
                             wellBeing = wellbeing.copy(),
                             currentStudyConfig = studyConfig.copy(),
                         )
                     }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to process accessibility event", e)
+                } finally {
+                    processingTarget.remove()
                 }
             }
 
-        } catch (ignored: Exception) {
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            Log.d(TAG, "Accessibility executor has stopped", e)
         }
     }
 
@@ -263,18 +336,25 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
      * Performs the back action and shows a toast message indicating that the content is blocked.
      */
     private fun goBackWithToast(customAction: Int? = null, customMessage: String? = null) {
-        throttler.submit {
-            ThreadUtils.runOnMainThread {
-                // Perform the back action (can be done on background thread)
-                performGlobalAction(customAction ?: GLOBAL_ACTION_BACK)
-
-                // Post Toast to main thread
-                Toast.makeText(
-                    this@MindfulAccessibilityService,
-                    customMessage ?: getString(R.string.toast_blocked_content),
-                    Toast.LENGTH_LONG
-                ).show()
+        val target = processingTarget.get()
+        ThreadUtils.runOnMainThread {
+            if (destroyed) return@runOnMainThread
+            // Never execute a queued back action in another app or window.
+            if (target != null) {
+                val root = rootInActiveWindow
+                if (root == null || root.packageName?.toString() != target.packageName ||
+                    root.windowId != target.windowId) return@runOnMainThread
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastBlockElapsed < 500L) return@runOnMainThread
+                lastBlockElapsed = now
             }
+            // Drop duplicate requests rather than scheduling stale back presses.
+            performGlobalAction(customAction ?: GLOBAL_ACTION_BACK)
+            Toast.makeText(
+                this@MindfulAccessibilityService,
+                customMessage ?: getString(R.string.toast_blocked_content),
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -388,6 +468,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
     override fun onDestroy() {
         try {
+            destroyed = true
+            metadataHandler.removeCallbacksAndMessages(null)
             executorService.shutdownNow()
             trackingManager.startManualTracking()
 

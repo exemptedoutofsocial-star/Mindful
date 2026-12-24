@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.VpnService
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.result.ActivityResultLauncher
 import com.mindful.android.enums.DndWakeLock
 import com.mindful.android.generics.SafeServiceConnection
@@ -27,8 +29,10 @@ import com.mindful.android.models.BedtimeSchedule
 import com.mindful.android.models.FocusSession
 import com.mindful.android.models.Notification
 import com.mindful.android.models.NotificationSettings
+import com.mindful.android.models.PomodoroState
 import com.mindful.android.models.RestrictionGroup
 import com.mindful.android.models.StudyConfig
+import com.mindful.android.receivers.alarm.OfflineLearningExpiryReceiver
 import com.mindful.android.services.notification.MindfulNotificationListenerService
 import com.mindful.android.services.timer.EmergencyPauseService
 import com.mindful.android.services.timer.FocusSessionService
@@ -43,12 +47,31 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class FgMethodCallHandler(
     private val context: Context,
     private val activity: Activity? = null,
     private val vpnPermLauncher: ActivityResultLauncher<Intent>? = null,
 ) : MethodCallHandler {
+    private val ankiWorker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var disposed = false
+    private var ankiGateGeneration = 0L
+
+    private fun <T> queryAnki(result: MethodChannel.Result, query: () -> T, deliver: (T) -> Unit) {
+        if (disposed) {
+            result.error("ANKI_UNAVAILABLE", "Mindful activity is no longer active", null)
+            return
+        }
+        ankiWorker.execute {
+            val value = runCatching(query)
+            mainHandler.post {
+                if (disposed) return@post
+                value.fold(deliver) { error -> result.error("ANKI_UNAVAILABLE", error.message, null) }
+            }
+        }
+    }
 
     private val focusServiceConn =
         SafeServiceConnection(
@@ -61,6 +84,8 @@ class FgMethodCallHandler(
             context = context,
             serviceClass = MindfulTrackerService::class.java
         )
+    private var latestAppRestrictions: HashMap<String, AppRestriction>? = null
+    private var latestRestrictionGroups: HashMap<Int, RestrictionGroup>? = null
 
     private val vpnServiceConn =
         SafeServiceConnection(
@@ -77,6 +102,15 @@ class FgMethodCallHandler(
 
     init {
         // Bind to Services if they are already running
+        // Study refreshes must not replace a pending app/group update during binding.
+        trackerServiceConn.setOnConnectedCallback { service ->
+            if (latestAppRestrictions != null || latestRestrictionGroups != null) {
+                service.refreshStudyConfig(checkIdle = false)
+                service.updateRestrictions(latestAppRestrictions, latestRestrictionGroups)
+            } else {
+                service.refreshStudyConfig()
+            }
+        }
         trackerServiceConn.bindService()
         vpnServiceConn.bindService()
         notificationServiceConn.bindService()
@@ -85,6 +119,9 @@ class FgMethodCallHandler(
 
 
     fun dispose() {
+        disposed = true
+        ankiWorker.shutdownNow()
+        mainHandler.removeCallbacksAndMessages(null)
         // Unbind all services
         trackerServiceConn.unBindService()
         vpnServiceConn.unBindService()
@@ -218,6 +255,14 @@ class FgMethodCallHandler(
             }
 
             "activeEmergencyPause" -> {
+                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) ||
+                    SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L ||
+                    SharedPrefsHelper.isMorningAnkiLockActive(context) ||
+                    SharedPrefsHelper.getEmergencyPassesLeft(context, DateTimeUtils.todayDateKey()) <= 0
+                ) {
+                    result.success(false)
+                    return
+                }
                 if (!Utils.isServiceRunning(context, EmergencyPauseService::class.java)
                     && Utils.isServiceRunning(context, MindfulTrackerService::class.java)
                 ) {
@@ -235,7 +280,8 @@ class FgMethodCallHandler(
             "updateFocusSession" -> {
                 val focusSession = FocusSession.fromJson(call.arguments() ?: "")
                 if (focusServiceConn.isActive) {
-                    focusServiceConn.service?.updateFocusSession(focusSession)
+                    result.success(focusServiceConn.service?.updateFocusSession(focusSession) == true)
+                    return
                 } else {
                     focusServiceConn.setOnConnectedCallback { service: FocusSessionService ->
                         service.startFocusSession(
@@ -248,10 +294,28 @@ class FgMethodCallHandler(
             }
 
             "giveUpOrFinishFocusSession" -> {
-                if (focusServiceConn.isActive) {
-                    focusServiceConn.service?.giveUpOrStopFocusSession(call.arguments() ?: false)
-                    focusServiceConn.unBindService()
+                val successful = call.arguments<Boolean>() ?: false
+                val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
+                val effective = pomodoro?.reconcile(System.currentTimeMillis())
+                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
+                    effective?.isRunning == true
+                ) {
+                    result.success(false)
+                    return
                 }
+                val linkedSession = runCatching {
+                    FocusSession.fromJson(SharedPrefsHelper.getSetPomodoroFocusSessionJson(context))
+                }.getOrNull()
+                if (effective != null && linkedSession != null && effective.matchesFocusSession(linkedSession)) {
+                    // A Focus-screen stop must not leave an orphaned Study Hub timer.
+                    val finished = if (effective.isRunning) effective.copy(phase = "idle", phaseEndEpochMs = 0L) else effective
+                    SharedPrefsHelper.getSetPomodoroStateJson(context, finished.toJson())
+                }
+                val service = focusServiceConn.service
+                if (service != null) service.giveUpOrStopFocusSession(successful)
+                else context.stopService(Intent(context, FocusSessionService::class.java))
+                // Cancel a pending bind too, otherwise a stopped session may start afterwards.
+                focusServiceConn.unBindService()
                 result.success(true)
             }
 
@@ -293,10 +357,15 @@ class FgMethodCallHandler(
             }
 
             "getAndAskAdminPermission" -> {
+                val ask = call.arguments<Boolean>() ?: false
+                if (ask && !SharedPrefsHelper.isAutoTimeEnabled(context)) {
+                    result.success(PermissionsHelper.getAndAskAdminPermission(context, false))
+                    return
+                }
                 result.success(
                     PermissionsHelper.getAndAskAdminPermission(
                         context,
-                        call.arguments() ?: false
+                        ask
                     )
                 )
             }
@@ -468,8 +537,32 @@ class FgMethodCallHandler(
                 result.success(SharedPrefsHelper.isUninstallWindowAllowedNow(context))
             }
 
+            "getParentalPolicyState" -> {
+                result.success(mapOf(
+                    "isOn" to SharedPrefsHelper.isInvincibleModeOn(context).takeIf {
+                        SharedPrefsHelper.hasStoredInvincibleMode(context)
+                    },
+                    "invincibleWindowTod" to SharedPrefsHelper.getInvincibleWindowTod(context).takeIf {
+                        SharedPrefsHelper.hasStoredInvincibleMode(context)
+                    },
+                    "uninstallWindowTod" to SharedPrefsHelper.getUninstallWindowTod(context).takeIf {
+                        SharedPrefsHelper.hasStoredUninstallWindow(context)
+                    },
+                ))
+            }
+
             "updateUninstallWindowTod" -> {
-                val tod = call.arguments<Int>() ?: 0
+                val tod = call.arguments<Int>()
+                val changing = SharedPrefsHelper.hasStoredUninstallWindow(context) &&
+                    tod != SharedPrefsHelper.getUninstallWindowTod(context)
+                if (tod == null || tod !in 0..1439 || (changing &&
+                        (SharedPrefsHelper.isTimeTampered(context) ||
+                            SharedPrefsHelper.isInvincibleModeRestrictingNow(context) ||
+                            (PermissionsHelper.getAndAskAdminPermission(context, false) &&
+                                !SharedPrefsHelper.isUninstallWindowAllowedNow(context))))) {
+                    result.success(false)
+                    return
+                }
                 SharedPrefsHelper.setUninstallWindowTod(context, tod)
                 result.success(true)
             }
@@ -479,32 +572,31 @@ class FgMethodCallHandler(
             }
 
             "updateStudyConfigJson" -> {
-                val json = call.arguments<String>() ?: "{}"
+                val json = call.arguments<String>()
+                if (json == null || runCatching { org.json.JSONObject(json) }.isFailure) {
+                    result.success(false)
+                    return
+                }
                 val prev = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 val cfg = StudyConfig.fromJson(json)
-                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
-                    val isWeakening =
-                        (prev.youtubeStudyEnabled && !cfg.youtubeStudyEnabled) ||
-                        (prev.chromeStudyAllowlistEnabled && !cfg.chromeStudyAllowlistEnabled) ||
-                        (prev.chromeBlockUnreadableUrl && !cfg.chromeBlockUnreadableUrl) ||
-                        (prev.instagramDirectOnlyEnabled && !cfg.instagramDirectOnlyEnabled) ||
-                        (prev.scheduledChatEnabled && !cfg.scheduledChatEnabled) ||
-                        (prev.morningPlannerEnabled && !cfg.morningPlannerEnabled) ||
-                        (prev.morningAnkiMandatory && !cfg.morningAnkiMandatory)
-                    if (isWeakening) {
-                        result.success(false)
-                        return
-                    }
+                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) && cfg.weakens(prev)) {
+                    result.success(false)
+                    return
                 }
                 SharedPrefsHelper.getSetStudyConfigJson(context, json)
+                if (!cfg.morningPlannerEnabled || !cfg.morningAnkiMandatory) {
+                    SharedPrefsHelper.setMorningAnkiLockActive(context, false)
+                }
+                if (SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L &&
+                    cfg.offlineLearningAutoDnd != prev.offlineLearningAutoDnd
+                ) {
+                    NotificationHelper.toggleDnd(context, DndWakeLock.OFFLINE_LEARNING, cfg.offlineLearningAutoDnd)
+                }
                 scheduleMorningPlannerIfEnabled(context)
-                if (trackerServiceConn.isActive) {
-                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
-                } else if (cfg.scheduledChatEnabled || cfg.morningAnkiMandatory) {
-                    trackerServiceConn.setOnConnectedCallback { service ->
-                        service.getRestrictionManager.refreshStudyConfig()
-                    }
+                if (cfg.scheduledChatEnabled || cfg.hourlyChatLimitEnabled || cfg.morningAnkiMandatory) {
                     trackerServiceConn.startAndBind()
+                } else {
+                    trackerServiceConn.service?.refreshStudyConfig()
                 }
                 result.success(true)
             }
@@ -514,39 +606,58 @@ class FgMethodCallHandler(
             }
 
             "savePomodoroStateJson" -> {
-                SharedPrefsHelper.getSetPomodoroStateJson(context, call.arguments<String>() ?: "{}")
+                val json = call.arguments<String>() ?: ""
+                val previous = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
+                val next = PomodoroState.fromJson(json)
+                val effective = previous?.reconcile(System.currentTimeMillis())
+                val arbitraryTransition = previous?.isRunning == true && next != previous && next != effective
+                if (next == null || (arbitraryTransition &&
+                        (next.phase != "idle" || SharedPrefsHelper.isInvincibleModeRestrictingNow(context))) ||
+                    (previous != null && previous.phase == "idle" && previous.cycleStartEpochMs > 0L &&
+                        next.isRunning && next.cycleStartEpochMs <= previous.cycleStartEpochMs)) {
+                    result.success(false)
+                    return
+                }
+                SharedPrefsHelper.getSetPomodoroStateJson(context, json)
                 result.success(true)
             }
 
             "setPomodoroBreak" -> {
                 val onBreak = call.arguments<Boolean>() ?: false
+                val current = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
+                    ?.reconcile(System.currentTimeMillis())
+                if (onBreak && current?.phase != "breakTime") {
+                    result.success(false)
+                    return
+                }
                 focusServiceConn.service?.setPomodoroBreak(onBreak)
                 result.success(true)
             }
 
             "startOfflineLearningLockout" -> {
+                // An active lockout cannot be replaced with a shorter duration or wider allowlist.
+                if (SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L) {
+                    result.success(mapOf(
+                        "endWallMs" to SharedPrefsHelper.getOfflineLearningEndWallMs(context),
+                        "endElapsedMs" to SharedPrefsHelper.getOfflineLearningEndElapsedMs(context),
+                    ))
+                    return
+                }
                 val durationMinutes = call.argument<Int>("durationMinutes") ?: 30
                 val allowlist = JsonUtils.parseStringSet(
                     call.argument<String>("allowlistJson") ?: "[]"
                 )
-                val durationMs = durationMinutes.coerceAtLeast(1) * 60_000L
+                val durationMs = durationMinutes.coerceIn(1, 240) * 60_000L
                 val endWall = System.currentTimeMillis() + durationMs
                 val endElapsed = SystemClock.elapsedRealtime() + durationMs
                 SharedPrefsHelper.setOfflineLearningLockout(context, endWall, endElapsed, allowlist)
                 // Auto-enable DND during Offline Learning to block distracting notifications
                 val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 if (cfg.offlineLearningAutoDnd) {
-                    NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, true)
+                    NotificationHelper.toggleDnd(context, DndWakeLock.OFFLINE_LEARNING, true)
                 }
-                if (trackerServiceConn.isActive) {
-                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
-                    trackerServiceConn.service?.getLaunchTrackingManager?.reInvokeLastLaunchEvent()
-                } else {
-                    trackerServiceConn.setOnConnectedCallback { service ->
-                        service.getRestrictionManager.refreshStudyConfig()
-                    }
-                    trackerServiceConn.startAndBind()
-                }
+                OfflineLearningExpiryReceiver.schedule(context)
+                trackerServiceConn.startAndBind()
                 result.success(mapOf("endWallMs" to endWall, "endElapsedMs" to endElapsed))
             }
 
@@ -555,53 +666,50 @@ class FgMethodCallHandler(
                     result.success(false)
                     return
                 }
-                SharedPrefsHelper.clearOfflineLearningLockout(context)
-                NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, false)
-                trackerServiceConn.service?.let { tracker ->
-                    tracker.getRestrictionManager.refreshStudyConfig()
-                    tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()
-                }
+                OfflineLearningExpiryReceiver.finish(context)
+                trackerServiceConn.service?.refreshStudyConfig()
                 result.success(true)
             }
 
             "getOfflineLearningStatus" -> {
                 val endElapsed = SharedPrefsHelper.getOfflineLearningEndElapsedMs(context)
                 val endWall = SharedPrefsHelper.getOfflineLearningEndWallMs(context)
-                val remainingMs = when {
-                    endElapsed > 0L -> (endElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-                    endWall > 0L -> (endWall - System.currentTimeMillis()).coerceAtLeast(0L)
-                    else -> 0L
-                }
+                val remainingMs = SharedPrefsHelper.getOfflineLearningRemainingMs(context)
                 if (remainingMs == 0L && (endElapsed > 0L || endWall > 0L)) {
-                    SharedPrefsHelper.clearOfflineLearningLockout(context)
+                    OfflineLearningExpiryReceiver.finish(context)
+                    trackerServiceConn.service?.refreshStudyConfig()
                 }
                 result.success(
                     mapOf(
                         "isActive" to (remainingMs > 0L),
-                        "remainingSeconds" to (remainingMs / 1000L).toInt(),
+                        "remainingSeconds" to ((remainingMs + 999L) / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                         "allowlist" to SharedPrefsHelper.getOfflineLearningAllowlist(context).toList(),
                     )
                 )
             }
 
             "getAnkiStatus" -> {
-                result.success(AnkiHelper.getStatus(context).toMap())
+                queryAnki(result, { AnkiHelper.getStatus(context.applicationContext).toMap() }) {
+                    result.success(it)
+                }
             }
 
             "getAnkiDueCount" -> {
                 val deckId = (call.argument<Number>("deckId"))?.toLong() ?: -1L
                 val deckName = call.argument<String>("deckName") ?: ""
-                val due = AnkiHelper.getDueCountForDeck(context, deckId, deckName)
-                SharedPrefsHelper.getSetAnkiLastDueCount(context, due)
-                if (due == 0) {
-                    SharedPrefsHelper.getSetAnkiUnlockedDateKey(
-                        context,
-                        DateTimeUtils.todayDateKey()
-                    )
-                    SharedPrefsHelper.setMorningAnkiLockActive(context, false)
-                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                val configJson = SharedPrefsHelper.getSetStudyConfigJson(context, null)
+                val generation = SharedPrefsHelper.getMorningAnkiLockGeneration(context)
+                val cfg = StudyConfig.fromJson(configJson)
+                queryAnki(result, { AnkiHelper.getDueCountForDeck(context.applicationContext, deckId, deckName) }) { due ->
+                    val isConfiguredDeck = if (cfg.morningAnkiDeckId > 0) deckId == cfg.morningAnkiDeckId
+                        else deckId <= 0 && cfg.morningAnkiDeckName.isNotBlank() && deckName.equals(cfg.morningAnkiDeckName, true)
+                    if (isConfiguredDeck && SharedPrefsHelper.applyMorningAnkiDueCount(
+                            context, generation, configJson, due, DateTimeUtils.todayDateKey()
+                        )) {
+                        trackerServiceConn.service?.refreshStudyConfig()
+                    }
+                    result.success(due)
                 }
-                result.success(due)
             }
 
             "openAnkiDeck" -> {
@@ -614,8 +722,13 @@ class FgMethodCallHandler(
             }
 
             "getStudyVariantStatuses" -> {
+                // Instagram Edits is not a Direct-message client.
+                val statuses = HashMap(com.mindful.android.services.accessibility.StudyContentManager.variantSupportStatus)
+                if (runCatching { context.packageManager.getPackageInfo(AppConstants.INSTAGRAM_BASEL_PACKAGE, 0) }.isSuccess) {
+                    statuses[AppConstants.INSTAGRAM_BASEL_PACKAGE] = "unsupported_variant"
+                }
                 result.success(
-                    HashMap(com.mindful.android.services.accessibility.StudyContentManager.variantSupportStatus)
+                    statuses
                 )
             }
 
@@ -625,25 +738,49 @@ class FgMethodCallHandler(
                     result.success(false)
                     return
                 }
-                SharedPrefsHelper.setMorningAnkiLockActive(context, active)
+                val generation = ++ankiGateGeneration
                 if (active) {
-                    if (trackerServiceConn.isActive) {
-                        trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
-                    } else {
-                        trackerServiceConn.setOnConnectedCallback { service ->
-                            service.getRestrictionManager.refreshStudyConfig()
+                    val configJson = SharedPrefsHelper.getSetStudyConfigJson(context, null)
+                    val nativeGeneration = SharedPrefsHelper.getMorningAnkiLockGeneration(context)
+                    val cfg = StudyConfig.fromJson(configJson)
+                    if (!cfg.morningPlannerEnabled || !cfg.morningAnkiMandatory) {
+                        result.success(false)
+                        return
+                    }
+                    queryAnki(result, { AnkiHelper.getDueCountForDeck(context.applicationContext, cfg.morningAnkiDeckId, cfg.morningAnkiDeckName) }) { due ->
+                        // A pending provider result must not lock a different or disabled deck.
+                        if (generation != ankiGateGeneration || due <= 0 ||
+                            !SharedPrefsHelper.applyScheduledMorningAnkiDueCount(
+                                context, nativeGeneration, configJson, due, DateTimeUtils.todayDateKey()
+                            )) {
+                            result.success(false)
+                        } else {
+                            trackerServiceConn.startAndBind()
+                            result.success(true)
                         }
-                        trackerServiceConn.startAndBind()
                     }
                 } else {
-                    trackerServiceConn.service?.getRestrictionManager?.refreshStudyConfig()
+                    SharedPrefsHelper.setMorningAnkiLockActive(context, false)
+                    trackerServiceConn.service?.refreshStudyConfig()
+                    result.success(true)
                 }
-                result.success(true)
             }
 
             "updateInvincibleModeState" -> {
-                val isOn = call.argument<Boolean>("isOn") ?: false
-                val windowStartTod = call.argument<Int>("windowStartTod") ?: 0
+                val isOn = call.argument<Boolean>("isOn")
+                val windowStartTod = call.argument<Int>("windowStartTod")
+                val stored = SharedPrefsHelper.hasStoredInvincibleMode(context)
+                if (isOn == null || windowStartTod == null || windowStartTod !in 0..1439 ||
+                    (SharedPrefsHelper.isInvincibleModeOn(context) && !isOn) ||
+                    (stored && SharedPrefsHelper.isTimeTampered(context) &&
+                        (isOn != SharedPrefsHelper.isInvincibleModeOn(context) ||
+                            windowStartTod != SharedPrefsHelper.getInvincibleWindowTod(context))) ||
+                    (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
+                        (!isOn || windowStartTod != SharedPrefsHelper.getInvincibleWindowTod(context)))
+                ) {
+                    result.success(false)
+                    return
+                }
                 SharedPrefsHelper.setInvincibleMode(context, isOn, windowStartTod)
                 result.success(true)
             }
@@ -657,7 +794,12 @@ class FgMethodCallHandler(
             }
 
             "saveDailyTodosJson" -> {
-                SharedPrefsHelper.getSetDailyTodosJson(context, call.arguments<String>() ?: "[]")
+                val json = call.arguments<String>()
+                if (json == null || runCatching { org.json.JSONArray(json) }.isFailure) {
+                    result.success(false)
+                    return
+                }
+                SharedPrefsHelper.getSetDailyTodosJson(context, json)
                 DailyTodoWidgetProvider.refreshAll(context)
                 result.success(true)
             }
@@ -681,18 +823,14 @@ class FgMethodCallHandler(
         appRestrictions: HashMap<String, AppRestriction>?,
         restrictionGroups: HashMap<Int, RestrictionGroup>?,
     ) {
+        if (appRestrictions != null) latestAppRestrictions = appRestrictions
+        if (restrictionGroups != null) latestRestrictionGroups = restrictionGroups
         if (trackerServiceConn.isActive) {
-            trackerServiceConn.service?.getRestrictionManager?.updateRestrictions(
+            trackerServiceConn.service?.updateRestrictions(
                 appRestrictions,
                 restrictionGroups
             )
         } else if (appRestrictions?.isNotEmpty() == true || restrictionGroups?.isNotEmpty() == true) {
-            trackerServiceConn.setOnConnectedCallback { service ->
-                service.getRestrictionManager.updateRestrictions(
-                    appRestrictions,
-                    restrictionGroups
-                )
-            }
             trackerServiceConn.startAndBind()
         }
     }

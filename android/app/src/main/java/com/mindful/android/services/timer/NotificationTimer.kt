@@ -8,6 +8,7 @@ import androidx.core.app.NotificationCompat
 import com.mindful.android.R
 import com.mindful.android.utils.executors.PreciseCountDownExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A helper class to manage countdown or count-up timers with notifications.
@@ -43,6 +44,7 @@ class NotificationTimer(
 ) {
     private val notificationManager: NotificationManager =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val disposed = AtomicBoolean(false)
 
     /**
      * Returns the initial notification object, which can be used to start the service in the foreground.
@@ -61,7 +63,8 @@ class NotificationTimer(
             .setContentTitle(title)
 
     private val preciseCountDownExecutor: PreciseCountDownExecutor = PreciseCountDownExecutor(
-        duration = timerDurationSeconds,
+        duration = if (isFinite) (timerDurationSeconds - alreadyElapsedTimeSecond).coerceAtLeast(0L)
+            else timerDurationSeconds,
         interval = 1L,
         timeUnit = TimeUnit.SECONDS,
         onTick = { elapsedSeconds ->
@@ -71,13 +74,16 @@ class NotificationTimer(
                 else totalElapsedSeconds.toInt()
 
             // Update the notification with the progress.
-            val contentText = onTicked.invoke(progressSeconds)
-            pushNotification(contentText, progressSeconds)
+            if (!disposed.get()) {
+                val contentText = onTicked.invoke(progressSeconds)
+                if (!disposed.get()) pushNotification(contentText, progressSeconds)
+            }
         },
         onFinish = {
             // When the timer finishes, invoke the onFinished callback and show the final notification.
-            val contentText = onFinished.invoke()
-            showFinishNotification(contentText)
+            if (disposed.compareAndSet(false, true)) {
+                showFinishNotification(onFinished.invoke())
+            }
         }
     )
 
@@ -126,7 +132,12 @@ class NotificationTimer(
      * Start the timer on the basis of provided data.
      */
     fun startTimer() {
-        preciseCountDownExecutor.start()
+        if (!disposed.get()) preciseCountDownExecutor.start()
+    }
+
+    fun cancelTimer() {
+        disposed.set(true)
+        preciseCountDownExecutor.cancel()
     }
 
     /**
@@ -135,6 +146,7 @@ class NotificationTimer(
      * @param reason The reason to display in the final notification.
      */
     fun forceDisposeTimer(reason: String) {
+        if (!disposed.compareAndSet(false, true)) return
         // Cancel the active timer to stop further ticks.
         preciseCountDownExecutor.cancel()
 

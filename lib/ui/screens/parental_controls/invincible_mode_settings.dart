@@ -44,8 +44,13 @@ class InvincibleModeSettings extends ConsumerWidget {
         positiveLabel:
             context.locale.invincible_mode_dialog_button_start_anyway,
       );
-      if (isConfirm) {
-        ref.read(parentalControlsProvider.notifier).switchInvincibleMode();
+      if (isConfirm && context.mounted) {
+        final accepted = await ref
+            .read(parentalControlsProvider.notifier)
+            .switchInvincibleMode();
+        if (!accepted && context.mounted) {
+          context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+        }
       }
     } else {
       context.showSnackAlert(
@@ -108,7 +113,7 @@ class InvincibleModeSettings extends ConsumerWidget {
               if (!context.mounted) return;
               if (tampered) {
                 context.showSnackAlert(
-                  "Clock tampering / manual time detected! Restore Automatic Date & Time first.",
+                  "Clock change detected. Keep Automatic Date & Time enabled and stable for 24 hours before this window can open.",
                 );
                 return;
               }
@@ -130,9 +135,12 @@ class InvincibleModeSettings extends ConsumerWidget {
               );
 
               if (pickedTime != null && context.mounted) {
-                ref
+                final accepted = await ref
                     .read(parentalControlsProvider.notifier)
                     .changeInvincibleWindowTime(pickedTime);
+                if (!accepted && context.mounted) {
+                  context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+                }
               }
             },
           ),

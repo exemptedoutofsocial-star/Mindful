@@ -29,62 +29,64 @@ import com.mindful.android.utils.AppUtils
 import com.mindful.android.utils.DateTimeUtils
 import com.mindful.android.utils.ThreadUtils
 import com.mindful.android.utils.Utils
-import java.util.concurrent.ConcurrentLinkedDeque
+import com.mindful.android.enums.RestrictionType
 
 
 class OverlayManager(
     private val context: Context,
+    private val onNavigateToMindful: () -> Unit,
 ) {
-    private var overlays: ConcurrentLinkedDeque<View> = ConcurrentLinkedDeque()
+    private data class ActiveOverlay(val view: View, val packageName: String, val type: RestrictionType) {
+        val isStrict get() = type == RestrictionType.OFFLINE_LEARNING || type == RestrictionType.MORNING_ANKI
+    }
+
     @Volatile
-    private var currentOverlayPkg: String? = null
-    @Volatile
-    private var currentOverlayType: com.mindful.android.enums.RestrictionType? = null
+    private var activeOverlay: ActiveOverlay? = null
     private val windowManager: WindowManager =
         context.getSystemService(WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var disposed = false
+
+    private fun onMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action()
+        else mainHandler.post { action() }
+    }
 
     fun isShowingFor(
         packageName: String,
         type: com.mindful.android.enums.RestrictionType,
-    ): Boolean = overlays.isNotEmpty() && currentOverlayPkg == packageName && currentOverlayType == type
+    ): Boolean = activeOverlay?.let { it.packageName == packageName && it.type == type } == true
 
-    /// Remove overlay safely (immediately detaches on replacement to prevent zombie overlap)
-    fun dismissSheetOverlay(immediate: Boolean = false) {
-        currentOverlayPkg = null
-        currentOverlayType = null
-        while (overlays.isNotEmpty()) {
-            val sheetOverlay = overlays.pollFirst() ?: break
-            ThreadUtils.runOnMainThread {
-                runCatching {
-                    sheetOverlay.animate().cancel()
-                    if (immediate) {
-                        if (sheetOverlay.isAttachedToWindow) {
-                            windowManager.removeView(sheetOverlay)
-                        }
-                        return@runCatching
-                    }
-                    // Get views
-                    val bg = sheetOverlay.findViewById<View>(R.id.overlay_background)
-                    val quote = sheetOverlay.findViewById<View>(R.id.overlay_sheet_quote_panel)
-                    val sheet = sheetOverlay.findViewById<LinearLayout>(R.id.overlay_sheet)
+    /**
+     * True while a focusable strict-lock overlay (Offline Learning / Morning Anki) is visible.
+     * Used to ignore Mindful's own overlay window events so it never dismisses itself in a loop.
+     */
+    fun isStrictOverlayShowing(): Boolean = activeOverlay?.isStrict == true
 
-                    // Animate
-                    bg.animate().alpha(0f).setDuration(250).start()
-                    quote.animate().alpha(0f).setDuration(250).start()
-                    sheet.animate()
-                        .translationY(SLIDE_DOWN_END_Y)
-                        .setInterpolator(OvershootInterpolator(1.2f))
-                        .setDuration(300)
-                        .withEndAction {
-                            runCatching {
-                                if (sheetOverlay.isAttachedToWindow) {
-                                    windowManager.removeView(sheetOverlay)
-                                }
-                            }
-                        }
-                        .start()
-                }
-            }
+    fun dismissSheetOverlay() = onMain { detachOverlay() }
+
+    fun dismissOverlayOfType(type: RestrictionType) = onMain {
+        if (activeOverlay?.type == type) detachOverlay()
+    }
+
+    fun dispose() = onMain {
+        disposed = true
+        detachOverlay()
+    }
+
+    // All WindowManager operations run on the main looper. Removing immediately
+    // prevents an exiting sheet from overlapping its replacement.
+    private fun detachOverlay() {
+        val overlay = activeOverlay ?: return
+        activeOverlay = null
+        val view = overlay.view
+        view.findViewById<View>(R.id.overlay_background)?.animate()?.cancel()
+        view.findViewById<View>(R.id.overlay_sheet_quote_panel)?.animate()?.cancel()
+        view.findViewById<View>(R.id.overlay_sheet)?.animate()?.cancel()
+        try {
+            windowManager.removeViewImmediate(view)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Overlay was already detached", e)
         }
     }
 
@@ -93,17 +95,20 @@ class OverlayManager(
         restrictionState: RestrictionState,
         addReminderWithDelay: ((futureMinutes: Int) -> Unit)? = null,
     ) {
-        // Avoid duplicating an already-active overlay for the same package & type
-        if (isShowingFor(packageName, restrictionState.type)) return
-        // Cleanly detach any prior overlay immediately so WindowManager never stacks views
-        if (overlays.isNotEmpty()) dismissSheetOverlay(immediate = true)
-
-        ThreadUtils.runOnMainThread {
+        onMain {
+            if (disposed || isShowingFor(packageName, restrictionState.type)) return@onMain
+            if (restrictionState.type == RestrictionType.OFFLINE_LEARNING &&
+                SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L
+            ) return@onMain
+            if (restrictionState.type == RestrictionType.MORNING_ANKI &&
+                !SharedPrefsHelper.isMorningAnkiLockActive(context)
+            ) return@onMain
+            detachOverlay()
             runCatching {
 
                 // Notify, stop and return if don't have overlay permission
                 if (!haveOverlayPermission(context)) {
-                    return@runOnMainThread
+                    return@onMain
                 }
 
                 // Build overlay (use stricter fullscreen immersive flags during Offline Learning)
@@ -112,11 +117,15 @@ class OverlayManager(
                     restrictionState.type ==
                     com.mindful.android.enums.RestrictionType.MORNING_ANKI
 
-                val sheetOverlay = OverlayBuilder.buildFullScreenOverlay(
+                lateinit var sheetOverlay: View
+                sheetOverlay = OverlayBuilder.buildFullScreenOverlay(
                     context = context,
                     packageName = packageName,
                     state = restrictionState,
-                    dismissOverlay = ::dismissSheetOverlay,
+                    dismissOverlay = {
+                        if (activeOverlay?.view === sheetOverlay) detachOverlay()
+                    },
+                    onNavigateToMindful = onNavigateToMindful,
                     addReminderDelay = addReminderWithDelay,
                 ).apply {
                     // Full screen edge to edge sticky immersive view
@@ -148,9 +157,7 @@ class OverlayManager(
                 Log.d(TAG, "showFullScreenOverlay: Showing full screen overlay for $packageName (strict=$isStrictLock)")
                 sheetOverlay.also {
                     windowManager.addView(it, params)
-                    overlays.push(it)
-                    currentOverlayPkg = packageName
-                    currentOverlayType = restrictionState.type
+                    activeOverlay = ActiveOverlay(it, packageName, restrictionState.type)
                     Utils.vibrateDevice(context, 50L)
 
                     // Get views
@@ -266,7 +273,6 @@ class OverlayManager(
         private const val TAG = "Mindful.OverlayManager"
 
         private const val SLIDE_UP_START_Y = 640f
-        private const val SLIDE_DOWN_END_Y = 1280f
 
         private val sheetLayoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,

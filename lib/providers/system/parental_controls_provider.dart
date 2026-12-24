@@ -11,7 +11,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mindful/core/database/adapters/time_of_day_adapter.dart';
 import 'package:mindful/core/database/app_database.dart';
-import 'package:mindful/core/extensions/ext_date_time.dart';
 import 'package:mindful/core/services/drift_db_service.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/core/utils/default_models_utils.dart';
@@ -24,7 +23,9 @@ final parentalControlsProvider =
 
 class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
   bool _listenerAdded = false;
-  bool _isTimeTampered = false;
+  bool _isTimeTampered = true;
+  bool _changingPolicy = false;
+  Future<ParentalControls>? _initializing;
 
   /// True when manual time / disabled auto-time / monotonic drift was detected.
   bool get isTimeTampered => _isTimeTampered;
@@ -33,20 +34,20 @@ class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
   /// AND the system clock has not been tampered with (auto-time ON, no skew).
   bool get isBetweenUninstallWindow {
     if (_isTimeTampered) return false;
-    return DateTime.now().isBetweenTod(
-      state.uninstallWindowTime,
-      TimeOfDayAdapter.fromMinutes(state.uninstallWindowTime.toMinutes + 10),
-    );
+    return _withinWindow(state.uninstallWindowTime);
   }
 
   /// Returns `TRUE` ONLY if the time now is between the invincible window
   /// AND the system clock has not been tampered with (auto-time ON, no skew).
   bool get isBetweenInvincibleWindow {
     if (_isTimeTampered) return false;
-    return DateTime.now().isBetweenTod(
-      state.invincibleWindowTime,
-      TimeOfDayAdapter.fromMinutes(state.invincibleWindowTime.toMinutes + 10),
-    );
+    return _withinWindow(state.invincibleWindowTime);
+  }
+
+  bool _withinWindow(TimeOfDayAdapter start) {
+    final now = DateTime.now();
+    final minute = now.hour * 60 + now.minute;
+    return (minute - start.toMinutes + 1440) % 1440 < 10;
   }
 
   /// Refreshes native clock-tamper detection state.
@@ -60,10 +61,37 @@ class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
   }
 
   /// Initializes the settings state by loading from the database and setting up a listener for saving changes.
-  Future<ParentalControls> init() async {
+  Future<ParentalControls> init() => _initializing ??= _initialize();
+
+  Future<ParentalControls> _initialize() async {
     final dao = DriftDbService.instance.driftDb.uniqueRecordsDao;
-    state = await dao.loadParentalControls();
-    await _syncNative(state);
+    final saved = await dao.loadParentalControls();
+    final native = MethodChannelService.instance;
+    final policy = await native.getParentalPolicyState();
+    // Migrate existing Drift settings only when native preferences do not exist.
+    // An already-enforced policy must not be overwritten by stale UI/database state.
+    if (policy['uninstallWindowTod'] == null) {
+      await native.updateUninstallWindowTod(saved.uninstallWindowTime.toMinutes);
+    }
+    if (policy['isOn'] == null) {
+      await native.updateInvincibleModeState(
+        isOn: saved.isInvincibleModeOn,
+        windowStartTod: saved.invincibleWindowTime.toMinutes,
+      );
+    }
+    final actual = await native.getParentalPolicyState();
+    final uninstall = actual['uninstallWindowTod'] as int?;
+    final invincible = actual['invincibleWindowTod'] as int?;
+    state = saved.copyWith(
+      isInvincibleModeOn: actual['isOn'] as bool? ?? saved.isInvincibleModeOn,
+      uninstallWindowTime: uninstall == null
+          ? saved.uninstallWindowTime
+          : TimeOfDayAdapter.fromMinutes(uninstall),
+      invincibleWindowTime: invincible == null
+          ? saved.invincibleWindowTime
+          : TimeOfDayAdapter.fromMinutes(invincible),
+    );
+    if (state != saved) await dao.saveParentalControls(state);
     await refreshClockTamperStatus();
 
     /// Guard against duplicate listener registration (called from both constructor & SplashScreen)
@@ -73,7 +101,6 @@ class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
         fireImmediately: false,
         (state) {
           dao.saveParentalControls(state);
-          _syncNative(state);
         },
       );
     }
@@ -81,30 +108,50 @@ class ParentalControlsNotifier extends StateNotifier<ParentalControls> {
     return state;
   }
 
-  Future<void> _syncNative(ParentalControls current) async {
-    await MethodChannelService.instance.updateInvincibleModeState(
-      isOn: current.isInvincibleModeOn,
-      windowStartTod: current.invincibleWindowTime.toMinutes,
-    );
-    await MethodChannelService.instance.updateUninstallWindowTod(
-      current.uninstallWindowTime.toMinutes,
-    );
+  Future<bool> _updatePolicy(Future<bool> Function() update) async {
+    if (_changingPolicy) return false;
+    _changingPolicy = true;
+    try {
+      await init();
+      return await update();
+    } finally {
+      _changingPolicy = false;
+    }
   }
 
   /// Switch protected access
   void switchProtectedAccess() =>
       state = state.copyWith(protectedAccess: !state.protectedAccess);
 
-  /// Changes the time of day when uninstall widow starts for 5 minutes.
-  void changeUninstallWindowTime(TimeOfDayAdapter time) =>
-      state = state.copyWith(uninstallWindowTime: time);
+  /// Changes the start of the ten-minute uninstall window after native approval.
+  Future<bool> changeUninstallWindowTime(TimeOfDayAdapter time) =>
+      _updatePolicy(() async {
+        final accepted = await MethodChannelService.instance
+            .updateUninstallWindowTod(time.toMinutes);
+        if (accepted) state = state.copyWith(uninstallWindowTime: time);
+        return accepted;
+      });
 
-  /// Changes the time of day when invincible widow starts for 5 minutes.
-  void changeInvincibleWindowTime(TimeOfDayAdapter time) =>
-      state = state.copyWith(invincibleWindowTime: time);
+  /// Changes the start of the ten-minute Invincible window after native approval.
+  Future<bool> changeInvincibleWindowTime(TimeOfDayAdapter time) =>
+      _updatePolicy(() async {
+        final accepted = await MethodChannelService.instance.updateInvincibleModeState(
+          isOn: state.isInvincibleModeOn,
+          windowStartTod: time.toMinutes,
+        );
+        if (accepted) state = state.copyWith(invincibleWindowTime: time);
+        return accepted;
+      });
 
-  void switchInvincibleMode() =>
-      state = state.copyWith(isInvincibleModeOn: !state.isInvincibleModeOn);
+  Future<bool> switchInvincibleMode() => _updatePolicy(() async {
+        final next = !state.isInvincibleModeOn;
+        final accepted = await MethodChannelService.instance.updateInvincibleModeState(
+          isOn: next,
+          windowStartTod: state.invincibleWindowTime.toMinutes,
+        );
+        if (accepted) state = state.copyWith(isInvincibleModeOn: next);
+        return accepted;
+      });
 
   void toggleIncludeAppsTimer() =>
       state = state.copyWith(includeAppsTimer: !state.includeAppsTimer);

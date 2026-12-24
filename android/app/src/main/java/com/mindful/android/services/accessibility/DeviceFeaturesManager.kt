@@ -74,10 +74,7 @@ class DeviceFeaturesManager(
         fun shouldBlockTimeChanger(context: Context): Boolean {
             val adminOn = PermissionsHelper.getAndAskAdminPermission(context, false)
             val invincibleOn = SharedPrefsHelper.isInvincibleModeOn(context)
-            val offlineEndElapsed = SharedPrefsHelper.getOfflineLearningEndElapsedMs(context)
-            val offlineEndWall = SharedPrefsHelper.getOfflineLearningEndWallMs(context)
-            val offlineOn = (offlineEndElapsed > 0L && SystemClock.elapsedRealtime() < offlineEndElapsed) ||
-                    (offlineEndElapsed <= 0L && offlineEndWall > 0L && System.currentTimeMillis() < offlineEndWall)
+            val offlineOn = SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
             val ankiLockOn = SharedPrefsHelper.isMorningAnkiLockActive(context)
             return adminOn || invincibleOn || offlineOn || ankiLockOn ||
                     MindfulAccessibilityService.isFocusWorkPhaseActive
@@ -101,13 +98,10 @@ class DeviceFeaturesManager(
                         DATE_TIME_CLASS_HINTS.any { hint ->
                             eventClassName.contains(hint, ignoreCase = true)
                         }
-                // Only block manual time editing if user isn't just toggling AUTO_TIME back ON
                 val labelMatches = DATE_TIME_LABELS.count { label ->
                     node.findAccessibilityNodeInfosByText(label).isNotEmpty()
                 } >= 2
                 if (classMatches || labelMatches) {
-                    // Allow visiting Date & Time ONLY when auto-time is off AND time wasn't just forced open to bypass
-                    // Wait: block completely while Uninstall/Invincible protection is active so clock cannot be changed!
                     return true
                 }
             }

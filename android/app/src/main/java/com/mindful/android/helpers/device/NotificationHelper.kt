@@ -21,14 +21,12 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
 import com.mindful.android.R
 import com.mindful.android.enums.DndWakeLock
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.utils.AppUtils
-import com.mindful.android.utils.ThreadUtils.runOnMainThread
 
 /**
  * NotificationHelper provides utility methods for managing notification channels and permissions
@@ -194,6 +192,7 @@ object NotificationHelper {
      * @param featureLock     The feature which is requesting to toggle dnd.
      * @param shouldStart If true, enables DND mode; if false, disables it.
      */
+    @Synchronized
     fun toggleDnd(
         context: Context,
         featureLock: DndWakeLock,
@@ -202,57 +201,49 @@ object NotificationHelper {
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        // Check if permission for DND mode is granted
-        if (notificationManager.isNotificationPolicyAccessGranted) {
+        val claims = SharedPrefsHelper.getDndClaims(context)
+        val owned = SharedPrefsHelper.getSetDndChangedByMindful(context)
+        if (!shouldStart && featureLock !in claims) return
+        if (shouldStart && featureLock in claims) return
+        // Ending one feature must not clear DND while another feature still requests it.
+        if (!shouldStart && claims.size > 1) {
+            SharedPrefsHelper.setDndClaims(context, claims - featureLock, owned)
+            return
+        }
+        if (!shouldStart && !owned) {
+            SharedPrefsHelper.setDndClaims(context, emptySet(), false)
+            return
+        }
+        if (!notificationManager.isNotificationPolicyAccessGranted) {
+            Log.w(TAG, "toggleDnd: Special Do Not Disturb access is not granted")
+            return
+        }
+        try {
             if (shouldStart) {
-
-                /// Return if dnd lock is not free
-                val currentLock = SharedPrefsHelper.getSetDndWakeLock(context, null)
-                if (currentLock != DndWakeLock.NONE && currentLock != featureLock) {
-                    showDndLockToast(context, currentLock)
-                    return
+                val enable = notificationManager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+                if (enable) {
+                    notificationManager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                } else if (!owned) {
+                    Log.d(TAG, "toggleDnd: Existing DND preserved")
                 }
-
-                /// Otherwise start DND
-                notificationManager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
-                SharedPrefsHelper.getSetDndWakeLock(context, featureLock)
-                Log.d(TAG, "toggleDnd: DND mode started by $featureLock")
+                SharedPrefsHelper.setDndClaims(context, claims + featureLock, owned || enable)
+                Log.d(TAG, "toggleDnd: DND requested by $featureLock")
             } else {
-                /// Return if dnd is being utilized by another feature but requested by another feature
-                val currentLock = SharedPrefsHelper.getSetDndWakeLock(context, null)
-                if (currentLock != featureLock) {
-                    showDndLockToast(context, currentLock)
-                    return
+                // Preserve a manually changed filter on Android versions with global DND.
+                // API 35+ (target 35) releases this app's own automatic rule.
+                if (owned &&
+                    (notificationManager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_PRIORITY ||
+                        android.os.Build.VERSION.SDK_INT >= 35)
+                ) {
+                    notificationManager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
                 }
-
-                notificationManager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
-                SharedPrefsHelper.getSetDndWakeLock(context, DndWakeLock.NONE)
+                SharedPrefsHelper.setDndClaims(context, emptySet(), false)
                 Log.d(TAG, "toggleDnd: DND mode stopped by $featureLock")
             }
-        } else {
-            Log.d(TAG, "toggleDnd: Do not have permission to modify DND mode")
+        } catch (e: SecurityException) {
+            Log.w(TAG, "toggleDnd: Android denied DND modification", e)
         }
     }
 
 
-    private fun showDndLockToast(
-        context: Context,
-        currentLock: DndWakeLock,
-    ) {
-        val feature = when (currentLock) {
-            DndWakeLock.FOCUS_MODE -> context.getString(R.string.app_paused_restriction_focus_mode)
-            DndWakeLock.BEDTIME_MODE -> context.getString(R.string.app_paused_restriction_bedtime_mode)
-            else -> ""
-        }
-
-        if (feature.isNotEmpty()) {
-            runOnMainThread {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.toast_dnd_utilized_by_feature, feature),
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        }
-    }
 }

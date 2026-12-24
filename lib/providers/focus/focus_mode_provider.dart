@@ -24,6 +24,7 @@ import 'package:mindful/core/services/drift_db_service.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/core/utils/default_models_utils.dart';
 import 'package:mindful/models/focus_mode_model.dart';
+import 'package:mindful/models/study_models.dart';
 
 /// A Riverpod state notifier provider that manages [FocusModeModel].
 final focusModeProvider =
@@ -38,18 +39,22 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   Timer? _activeSessionTimer;
   VoidCallback? _sessionSuccessCallback;
   bool _isAppPaused = false;
+  bool _finishingSession = false;
+  bool _startingSession = false;
+  late final Future<void> _ready;
+  Future<void> get ready => _ready;
 
   FocusModeNotifier()
       : super(FocusModeModel(
           focusMode: defaultFocusModeModel,
           focusProfile: defaultFocusProfileModel,
         )) {
-    _init();
+    _ready = _init();
   }
 
   /// Initializes state by loading data from the database and setting up listeners.
   /// If an active session is found, resumes the session timer.
-  void _init() async {
+  Future<void> _init() async {
     _dynamicDao = DriftDbService.instance.driftDb.dynamicRecordsDao;
     _uniqueDao = DriftDbService.instance.driftDb.uniqueRecordsDao;
 
@@ -210,19 +215,26 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   /// Starts a new focus session, either finite or infinite, and saves it to the database.
   ///
   /// Returns a [FocusSession] object representing the newly started session.
-  Future<void> startNewSession() async {
-    /// Insert session to database
-    final session = await _dynamicDao.insertFocusSession(
-      type: state.focusMode.sessionType,
-      durationSecs: state.focusProfile.sessionDuration,
-    );
+  Future<void> startNewSession({int? durationSecs}) async {
+    await _ready;
+    if (!mounted || state.activeSession.value != null || _startingSession) return;
+    _startingSession = true;
+    try {
+      /// Insert session to database
+      final session = await _dynamicDao.insertFocusSession(
+        type: state.focusMode.sessionType,
+        durationSecs: durationSecs ?? state.focusProfile.sessionDuration,
+      );
 
-    /// Update state and start service and timer
-    state = state.copyWith(
-      activeSession: session,
-      elapsedTimeSec: 0,
-    );
-    _startSessionServiceAndTimer(session);
+      /// Update state and start service and timer
+      state = state.copyWith(
+        activeSession: session,
+        elapsedTimeSec: 0,
+      );
+      _startSessionServiceAndTimer(session);
+    } finally {
+      _startingSession = false;
+    }
   }
 
   /// Ends the active focus session, updating its status based on success or failure.
@@ -231,41 +243,54 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   Future<void> giveUpOrFinishFocusSession({
     required bool isTheSessionSuccessful,
     required bool isFiniteSession,
+    int? completedWorkSeconds,
   }) async {
-    if (state.activeSession.value == null) return;
+    if (state.activeSession.value == null || _finishingSession) return;
+    _finishingSession = true;
+    try {
+      // Ask native policy before changing the persisted session or cancelling its timer.
+      final stopped =
+          await MethodChannelService.instance.giveUpOrFinishFocusSession(
+        isTheSessionSuccessful: isTheSessionSuccessful,
+      );
+      if (!stopped || state.activeSession.value == null) return;
+      _activeSessionTimer?.cancel();
 
-    /// Cancel active session timer
-    _activeSessionTimer?.cancel();
+      final session = state.activeSession.value!;
+      final diffFromNow =
+          max(0, DateTime.now().difference(session.startDateTime).inSeconds);
+      var validDuration = isFiniteSession
+          ? min(session.durationSecs, diffFromNow)
+          : diffFromNow;
+      final pomodoro = PomodoroState.fromJsonString(
+        await MethodChannelService.instance.getPomodoroStateJson(),
+      );
+      if (completedWorkSeconds != null) {
+        validDuration = completedWorkSeconds;
+      } else if (pomodoro.matchesFocusSession(
+        session.startDateTime.millisecondsSinceEpoch,
+        session.durationSecs,
+      )) {
+        final cycle = (pomodoro.workMinutes + pomodoro.breakMinutes) * 60;
+        final rounds = min(pomodoro.totalRounds,
+            (diffFromNow + pomodoro.breakMinutes * 60) ~/ cycle);
+        validDuration = rounds * pomodoro.workMinutes * 60;
+      }
+      final updatedSession = session.copyWith(
+        state: isTheSessionSuccessful
+            ? SessionState.successful
+            : SessionState.failed,
+        durationSecs: validDuration,
+      );
+      await _dynamicDao.updateFocusSessionById(updatedSession);
 
-    /// The difference from the session start and now
-    final diffFromNow = DateTime.now()
-        .difference(state.activeSession.value!.startDateTime)
-        .inSeconds;
-
-    /// Valid duration for finite session must be <= active session's duration
-    final validDuration = isFiniteSession
-        ? min(state.activeSession.value!.durationSecs, diffFromNow)
-        : diffFromNow;
-
-    final updatedSession = state.activeSession.value!.copyWith(
-      state: isTheSessionSuccessful
-          ? SessionState.successful
-          : SessionState.failed,
-      durationSecs: validDuration,
-    );
-
-    /// Update session in database and stop service
-    await _dynamicDao.updateFocusSessionById(updatedSession);
-    await MethodChannelService.instance.giveUpOrFinishFocusSession(
-      isTheSessionSuccessful: isTheSessionSuccessful,
-    );
-
-    /// Set active session to null
-    state = state.removeActiveSession();
-
-    if (isTheSessionSuccessful) {
-      _incrementOrResetStreaks();
-      _sessionSuccessCallback?.call();
+      state = state.removeActiveSession();
+      if (isTheSessionSuccessful) {
+        _incrementOrResetStreaks();
+        _sessionSuccessCallback?.call();
+      }
+    } finally {
+      _finishingSession = false;
     }
   }
 

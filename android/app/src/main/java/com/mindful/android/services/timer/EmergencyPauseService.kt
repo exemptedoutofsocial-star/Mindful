@@ -28,6 +28,7 @@ import com.mindful.android.utils.DateTimeUtils
 class EmergencyPauseService : Service() {
     private lateinit var mNotificationTimer: NotificationTimer
     private lateinit var mTrackerServiceConn: SafeServiceConnection<MindfulTrackerService>
+    private var timerStarted = false
 
     override fun onCreate() {
         mTrackerServiceConn = SafeServiceConnection(
@@ -61,15 +62,20 @@ class EmergencyPauseService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ServiceBinder.ACTION_START_MINDFUL_SERVICE) {
+            if (timerStarted) return START_NOT_STICKY
             val todayKey = DateTimeUtils.todayDateKey()
             // Enforce emergency pass quota natively so Dart-only state cannot be bypassed
-            if (!SharedPrefsHelper.consumeEmergencyPass(this, todayKey)) {
+            if (SharedPrefsHelper.isInvincibleModeRestrictingNow(this) ||
+                SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L ||
+                SharedPrefsHelper.isMorningAnkiLockActive(this) ||
+                !SharedPrefsHelper.consumeEmergencyPass(this, todayKey)) {
                 Log.w(TAG, "onStartCommand: No native emergency passes left for $todayKey")
                 stopSelf()
                 return START_NOT_STICKY
             }
+            timerStarted = true
             startEmergencyTimer()
-            return START_STICKY
+            return START_NOT_STICKY
         }
 
         stopSelf()
@@ -98,6 +104,7 @@ class EmergencyPauseService : Service() {
 
 
     override fun onDestroy() {
+        if (::mNotificationTimer.isInitialized) mNotificationTimer.cancelTimer()
         mTrackerServiceConn.service?.getLaunchTrackingManager?.pauseResumeTracking(false)
         mTrackerServiceConn.unBindService()
         stopForeground(STOP_FOREGROUND_REMOVE)

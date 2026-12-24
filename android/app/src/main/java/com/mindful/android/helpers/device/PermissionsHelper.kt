@@ -282,8 +282,11 @@ object PermissionsHelper {
 
         if (askPermissionToo) {
             try {
-                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-            } catch (e: ActivityNotFoundException) {
+                Log.d(TAG, "getAndAskDndPermission: Special DND access missing; opening access settings")
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                    if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            } catch (e: Exception) {
                 Log.e(
                     TAG,
                     "getAndAskDndPermission: Unable to open DO NOT DISTURB ACCESS settings",

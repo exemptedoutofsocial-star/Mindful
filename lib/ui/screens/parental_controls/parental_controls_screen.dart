@@ -127,7 +127,7 @@ class ParentalControlsScreen extends ConsumerWidget {
                     if (!context.mounted) return;
                     if (tampered) {
                       context.showSnackAlert(
-                        "Clock tampering / manual time detected! Restore Automatic Date & Time first.",
+                        "Clock change detected. Keep Automatic Date & Time enabled and stable for 24 hours before this window can open.",
                       );
                       return;
                     }
@@ -159,9 +159,12 @@ class ParentalControlsScreen extends ConsumerWidget {
                     );
 
                     if (pickedTime != null && context.mounted) {
-                      ref
+                      final accepted = await ref
                           .read(parentalControlsProvider.notifier)
                           .changeUninstallWindowTime(pickedTime);
+                      if (!accepted && context.mounted) {
+                        context.showSnackAlert(context.locale.permission_admin_snack_alert);
+                      }
                     }
                   },
                 ),

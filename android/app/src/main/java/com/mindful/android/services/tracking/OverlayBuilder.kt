@@ -13,6 +13,9 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.annotation.MainThread
 import com.mindful.android.R
+import com.mindful.android.helpers.device.AnkiHelper
+import com.mindful.android.helpers.storage.SharedPrefsHelper
+import com.mindful.android.models.StudyConfig
 import com.mindful.android.enums.RestrictionType
 import com.mindful.android.models.RestrictionState
 import com.mindful.android.utils.AppUtils
@@ -70,6 +73,7 @@ object OverlayBuilder {
         packageName: String,
         state: RestrictionState,
         dismissOverlay: () -> Unit,
+        onNavigateToMindful: () -> Unit,
         addReminderDelay: ((futureMinutes: Int) -> Unit)? = null,
     ): View {
         // Inflate the custom layout for the dialog
@@ -108,16 +112,23 @@ object OverlayBuilder {
             emergencyBtn.text = actionLabel
             emergencyBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
+                    dismissOverlay.invoke()
+                    onNavigateToMindful.invoke()
+                    if (state.type == RestrictionType.MORNING_ANKI) {
+                        val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                        if (AnkiHelper.openAnkiDeck(context, cfg.morningAnkiDeckId)) return@runOnMainThread
+                    }
                     context.applicationContext.startActivity(
                         AppUtils.getIntentForMindfulUri(context, actionUri)
                     )
-                    dismissOverlay.invoke()
                 }
             }
         } else if (state.screenTimeUsed >= state.screenTimeLimit) {
             emergencyBtn.visibility = View.VISIBLE
             emergencyBtn.setOnClickListener {
                 ThreadUtils.runOnMainThread {
+                    dismissOverlay.invoke()
+                    onNavigateToMindful.invoke()
                     /// Open mindful
                     context.applicationContext.startActivity(
                         AppUtils.getIntentForMindfulUri(
@@ -126,8 +137,6 @@ object OverlayBuilder {
                         )
                     )
 
-                    /// Remove overlay
-                    dismissOverlay.invoke()
                 }
             }
         }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -17,6 +18,8 @@ import com.mindful.android.AppConstants
 object AnkiHelper {
     private const val TAG = "Mindful.AnkiHelper"
     const val ANKI_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
+    const val PERMISSION_REQUEST_CODE = 9041
+    private const val PERMISSION_REQUESTED = "ankiPermissionRequested"
     private val DECKS_URI: Uri = Uri.parse("content://com.ichi2.anki.flashcards/decks")
     private val SELECTED_DECK_URI: Uri =
         Uri.parse("content://com.ichi2.anki.flashcards/selected_deck")
@@ -61,13 +64,27 @@ object AnkiHelper {
      * `READ_WRITE_DATABASE` permission.
      */
     fun requestAnkiPermission(activity: Activity): Boolean {
-        if (hasAnkiPermission(activity)) return true
+        if (!isAnkiInstalled(activity)) {
+            Log.w(TAG, "requestAnkiPermission: AnkiDroid is not installed")
+            return false
+        }
+        if (hasAnkiPermission(activity)) {
+            Log.d(TAG, "requestAnkiPermission: Already granted")
+            return true
+        }
+        val prefs = activity.getSharedPreferences("ankiPermission", Context.MODE_PRIVATE)
         return try {
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(ANKI_PERMISSION),
-                9041,
-            )
+            if (prefs.getBoolean(PERMISSION_REQUESTED, false) &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, ANKI_PERMISSION)
+            ) {
+                Log.w(TAG, "requestAnkiPermission: Dialog suppressed or permanently denied; opening App Info")
+                activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", activity.packageName, null)))
+            } else {
+                Log.d(TAG, "requestAnkiPermission: Requesting runtime database permission")
+                ActivityCompat.requestPermissions(activity, arrayOf(ANKI_PERMISSION), PERMISSION_REQUEST_CODE)
+                prefs.edit().putBoolean(PERMISSION_REQUESTED, true).apply()
+            }
             true
         } catch (e: Exception) {
             Log.e(TAG, "requestAnkiPermission: Failed to request permission", e)
@@ -92,11 +109,12 @@ object AnkiHelper {
         }
         val granted = hasAnkiPermission(context)
         if (!granted) {
+            Log.d(TAG, "getStatus: Runtime database permission not granted")
             return AnkiStatus(
                 isInstalled = true,
                 hasPermission = false,
                 decks = emptyList(),
-                error = "AnkiDroid database permission not granted.",
+                error = "Database permission not granted. If no dialog appears, open Mindful App Info > Permissions and allow AnkiDroid database access.",
             )
         }
 
@@ -125,15 +143,15 @@ object AnkiHelper {
                 isInstalled = true,
                 hasPermission = true,
                 decks = decks,
-                error = if (decks.isEmpty()) "No Anki decks found." else null,
+                error = if (decks.isEmpty()) "No accessible decks. Enable database access in AnkiDroid settings and create or import a deck, then refresh." else null,
             )
         } catch (e: SecurityException) {
             Log.w(TAG, "getStatus: Missing AnkiDroid permission", e)
             AnkiStatus(
                 isInstalled = true,
-                hasPermission = false,
+                hasPermission = true,
                 decks = emptyList(),
-                error = "Permission denied by AnkiDroid. Allow Mindful in AnkiDroid settings.",
+                error = "Android permission is granted, but AnkiDroid denied database access. Enable database access in AnkiDroid settings.",
             )
         } catch (e: Exception) {
             Log.w(TAG, "getStatus: Failed to query AnkiDroid decks", e)
@@ -141,7 +159,7 @@ object AnkiHelper {
                 isInstalled = true,
                 hasPermission = true,
                 decks = emptyList(),
-                error = e.message ?: "Failed to query AnkiDroid.",
+                error = "Unable to read AnkiDroid decks. Check its database access setting and refresh.",
             )
         }
     }
@@ -153,8 +171,8 @@ object AnkiHelper {
         val status = getStatus(context)
         if (!status.isInstalled || !status.hasPermission) return -1
         val match = status.decks.firstOrNull {
-            (deckId > 0 && it.id == deckId) ||
-                (deckName.isNotBlank() && it.name.equals(deckName, ignoreCase = true))
+            if (deckId > 0) it.id == deckId
+            else deckName.isNotBlank() && it.name.equals(deckName, ignoreCase = true)
         }
         return match?.dueCount ?: -1
     }
@@ -164,14 +182,13 @@ object AnkiHelper {
      */
     fun openAnkiDeck(context: Context, deckId: Long = -1L): Boolean {
         return try {
-            val intent = if (deckId > 0) {
+            val deckIntent = if (deckId > 0) {
                 Intent(Intent.ACTION_VIEW).apply {
                     setPackage(AppConstants.ANKIDROID_PACKAGE)
                     putExtra("deckId", deckId)
-                }
-            } else {
-                context.packageManager.getLaunchIntentForPackage(AppConstants.ANKIDROID_PACKAGE)
-            } ?: context.packageManager.getLaunchIntentForPackage(AppConstants.ANKIDROID_PACKAGE)
+                }.takeIf { it.resolveActivity(context.packageManager) != null }
+            } else null
+            val intent = deckIntent ?: context.packageManager.getLaunchIntentForPackage(AppConstants.ANKIDROID_PACKAGE)
                 ?: return false
 
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -188,8 +205,9 @@ object AnkiHelper {
         return runCatching {
             val nums = raw.trim('[', ']', ' ')
                 .split(',')
-                .mapNotNull { it.trim().toIntOrNull() }
-            if (nums.isEmpty()) -1 else nums.sum()
+                .map { it.trim().toIntOrNull() ?: return -1 }
+            if (nums.size != 3 || nums.any { it < 0 }) -1
+            else nums.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }.getOrDefault(-1)
     }
 }
