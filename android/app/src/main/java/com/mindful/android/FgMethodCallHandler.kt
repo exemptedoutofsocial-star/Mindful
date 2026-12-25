@@ -55,6 +55,7 @@ class FgMethodCallHandler(
     private val vpnPermLauncher: ActivityResultLauncher<Intent>? = null,
 ) : MethodCallHandler {
     private val ankiWorker = Executors.newSingleThreadExecutor()
+    private val youtubeWorker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var disposed = false
     private var ankiGateGeneration = 0L
@@ -121,6 +122,7 @@ class FgMethodCallHandler(
     fun dispose() {
         disposed = true
         ankiWorker.shutdownNow()
+        youtubeWorker.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         // Unbind all services
         trackerServiceConn.unBindService()
@@ -874,6 +876,38 @@ class FgMethodCallHandler(
             "isDeviceOwnerApp" -> {
                 val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as android.app.admin.DevicePolicyManager
                 result.success(dpm.isDeviceOwnerApp(context.packageName))
+            }
+
+            "searchYoutubeChannels" -> {
+                val query = call.argument<String>("query")?.trim().orEmpty()
+                if (query.length < 2) {
+                    result.success(emptyList<Map<String, Any>>())
+                    return
+                }
+                if (disposed) {
+                    result.success(emptyList<Map<String, Any>>())
+                    return
+                }
+                youtubeWorker.execute {
+                    val items = runCatching {
+                        com.mindful.android.services.accessibility.YoutubeChannelEngine
+                            .searchChannels(query)
+                            .map { it.toMap() }
+                    }.getOrDefault(emptyList())
+                    mainHandler.post {
+                        if (!disposed) result.success(items)
+                    }
+                }
+            }
+
+            "getYoutubeEngineStatus" -> {
+                val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                val hasNotifAccess = PermissionsHelper.getAndAskNotificationAccessPermission(context, false)
+                com.mindful.android.services.accessibility.YoutubeChannelEngine.mediaSessionReady =
+                    hasNotifAccess
+                result.success(
+                    com.mindful.android.services.accessibility.YoutubeChannelEngine.getStatusMap(cfg)
+                )
             }
 
             else -> result.notImplemented()

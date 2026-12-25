@@ -1,12 +1,75 @@
 import 'dart:convert';
 
+class YoutubeChannelEntry {
+  final String channelId;
+  final String handle;
+  final String name;
+  final String subscriberText;
+  final String avatarUrl;
+  final bool verified;
+  final String listType; // 'allow' | 'block'
+
+  const YoutubeChannelEntry({
+    this.channelId = '',
+    this.handle = '',
+    this.name = '',
+    this.subscriberText = '',
+    this.avatarUrl = '',
+    this.verified = false,
+    this.listType = 'allow',
+  });
+
+  String get identityKey {
+    if (channelId.isNotEmpty) return 'id:$channelId';
+    if (handle.isNotEmpty) return 'h:${handle.toLowerCase()}';
+    return 'n:${name.trim().toLowerCase()}';
+  }
+
+  String get displayTitle =>
+      name.isNotEmpty ? name : (handle.isNotEmpty ? handle : channelId);
+
+  Map<String, dynamic> toJson() => {
+        'channelId': channelId,
+        'handle': handle,
+        'name': name,
+        'subscriberText': subscriberText,
+        'avatarUrl': avatarUrl,
+        'verified': verified,
+        'listType': listType,
+      };
+
+  static YoutubeChannelEntry fromJson(Map<String, dynamic> map) {
+    final rawAvatar = (map['avatarUrl'] as String? ?? '').trim();
+    final safeAvatar = rawAvatar.startsWith('https://') ? rawAvatar : '';
+    final listType = map['listType'] == 'block' ? 'block' : 'allow';
+    return YoutubeChannelEntry(
+      channelId: (map['channelId'] as String? ?? '').trim(),
+      handle: (map['handle'] as String? ?? '').trim().toLowerCase(),
+      name: (map['name'] as String? ?? '').trim(),
+      subscriberText: (map['subscriberText'] as String? ?? '').trim(),
+      avatarUrl: safeAvatar,
+      verified: map['verified'] as bool? ?? false,
+      listType: listType,
+    );
+  }
+}
+
 class StudyConfig {
+  static const String youtubeModeAllowlist = 'allowlist';
+  static const String youtubeModeBlocklist = 'blocklist';
+
   final bool youtubeStudyEnabled;
+  final String youtubeFilterMode;
   final List<String> allowedYoutubeChannelIds;
   final List<String> allowedYoutubeHandles;
   final List<String> allowedYoutubeChannelNames;
+  final List<String> blockedYoutubeChannelIds;
+  final List<String> blockedYoutubeHandles;
+  final List<String> blockedYoutubeChannelNames;
+  final List<YoutubeChannelEntry> youtubeSavedChannels;
   final bool youtubeBlockUnreadableMetadata;
   final bool youtubeBlockHomeScreen;
+  final bool youtubeBlockPipOutsideApp;
 
   final bool chromeStudyAllowlistEnabled;
   final List<String> chromeAllowedSites;
@@ -69,11 +132,17 @@ class StudyConfig {
 
   const StudyConfig({
     this.youtubeStudyEnabled = false,
+    this.youtubeFilterMode = youtubeModeAllowlist,
     this.allowedYoutubeChannelIds = const [],
     this.allowedYoutubeHandles = const [],
     this.allowedYoutubeChannelNames = const [],
+    this.blockedYoutubeChannelIds = const [],
+    this.blockedYoutubeHandles = const [],
+    this.blockedYoutubeChannelNames = const [],
+    this.youtubeSavedChannels = const [],
     this.youtubeBlockUnreadableMetadata = false,
     this.youtubeBlockHomeScreen = true,
+    this.youtubeBlockPipOutsideApp = true,
     this.chromeStudyAllowlistEnabled = false,
     this.chromeAllowedSites = const [],
     this.chromeBlockUnreadableUrl = true,
@@ -119,11 +188,17 @@ class StudyConfig {
 
   StudyConfig copyWith({
     bool? youtubeStudyEnabled,
+    String? youtubeFilterMode,
     List<String>? allowedYoutubeChannelIds,
     List<String>? allowedYoutubeHandles,
     List<String>? allowedYoutubeChannelNames,
+    List<String>? blockedYoutubeChannelIds,
+    List<String>? blockedYoutubeHandles,
+    List<String>? blockedYoutubeChannelNames,
+    List<YoutubeChannelEntry>? youtubeSavedChannels,
     bool? youtubeBlockUnreadableMetadata,
     bool? youtubeBlockHomeScreen,
+    bool? youtubeBlockPipOutsideApp,
     bool? chromeStudyAllowlistEnabled,
     List<String>? chromeAllowedSites,
     bool? chromeBlockUnreadableUrl,
@@ -168,16 +243,27 @@ class StudyConfig {
   }) =>
       StudyConfig(
         youtubeStudyEnabled: youtubeStudyEnabled ?? this.youtubeStudyEnabled,
+        youtubeFilterMode: youtubeFilterMode ?? this.youtubeFilterMode,
         allowedYoutubeChannelIds:
             allowedYoutubeChannelIds ?? this.allowedYoutubeChannelIds,
         allowedYoutubeHandles:
             allowedYoutubeHandles ?? this.allowedYoutubeHandles,
         allowedYoutubeChannelNames:
             allowedYoutubeChannelNames ?? this.allowedYoutubeChannelNames,
+        blockedYoutubeChannelIds:
+            blockedYoutubeChannelIds ?? this.blockedYoutubeChannelIds,
+        blockedYoutubeHandles:
+            blockedYoutubeHandles ?? this.blockedYoutubeHandles,
+        blockedYoutubeChannelNames:
+            blockedYoutubeChannelNames ?? this.blockedYoutubeChannelNames,
+        youtubeSavedChannels:
+            youtubeSavedChannels ?? this.youtubeSavedChannels,
         youtubeBlockUnreadableMetadata: youtubeBlockUnreadableMetadata ??
             this.youtubeBlockUnreadableMetadata,
         youtubeBlockHomeScreen:
             youtubeBlockHomeScreen ?? this.youtubeBlockHomeScreen,
+        youtubeBlockPipOutsideApp:
+            youtubeBlockPipOutsideApp ?? this.youtubeBlockPipOutsideApp,
         chromeStudyAllowlistEnabled:
             chromeStudyAllowlistEnabled ?? this.chromeStudyAllowlistEnabled,
         chromeAllowedSites: chromeAllowedSites ?? this.chromeAllowedSites,
@@ -245,11 +331,18 @@ class StudyConfig {
 
   Map<String, dynamic> toJson() => {
         'youtubeStudyEnabled': youtubeStudyEnabled,
+        'youtubeFilterMode': youtubeFilterMode,
         'allowedYoutubeChannelIds': allowedYoutubeChannelIds,
         'allowedYoutubeHandles': allowedYoutubeHandles,
         'allowedYoutubeChannelNames': allowedYoutubeChannelNames,
+        'blockedYoutubeChannelIds': blockedYoutubeChannelIds,
+        'blockedYoutubeHandles': blockedYoutubeHandles,
+        'blockedYoutubeChannelNames': blockedYoutubeChannelNames,
+        'youtubeSavedChannels':
+            youtubeSavedChannels.map((e) => e.toJson()).toList(),
         'youtubeBlockUnreadableMetadata': youtubeBlockUnreadableMetadata,
         'youtubeBlockHomeScreen': youtubeBlockHomeScreen,
+        'youtubeBlockPipOutsideApp': youtubeBlockPipOutsideApp,
         'chromeStudyAllowlistEnabled': chromeStudyAllowlistEnabled,
         'chromeAllowedSites': chromeAllowedSites,
         'chromeBlockUnreadableUrl': chromeBlockUnreadableUrl,
@@ -297,8 +390,23 @@ class StudyConfig {
     if (raw.isEmpty || raw == '{}') return const StudyConfig();
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
+      final filterMode = map['youtubeFilterMode'] == youtubeModeBlocklist
+          ? youtubeModeBlocklist
+          : youtubeModeAllowlist;
+      final savedRaw = map['youtubeSavedChannels'];
+      final savedChannels = <YoutubeChannelEntry>[];
+      if (savedRaw is List) {
+        for (final item in savedRaw) {
+          if (item is Map) {
+            savedChannels.add(
+              YoutubeChannelEntry.fromJson(Map<String, dynamic>.from(item)),
+            );
+          }
+        }
+      }
       return StudyConfig(
         youtubeStudyEnabled: map['youtubeStudyEnabled'] as bool? ?? false,
+        youtubeFilterMode: filterMode,
         allowedYoutubeChannelIds:
             (map['allowedYoutubeChannelIds'] as List?)?.cast<String>() ??
                 const [],
@@ -307,9 +415,20 @@ class StudyConfig {
         allowedYoutubeChannelNames:
             (map['allowedYoutubeChannelNames'] as List?)?.cast<String>() ??
                 const [],
+        blockedYoutubeChannelIds:
+            (map['blockedYoutubeChannelIds'] as List?)?.cast<String>() ??
+                const [],
+        blockedYoutubeHandles:
+            (map['blockedYoutubeHandles'] as List?)?.cast<String>() ?? const [],
+        blockedYoutubeChannelNames:
+            (map['blockedYoutubeChannelNames'] as List?)?.cast<String>() ??
+                const [],
+        youtubeSavedChannels: savedChannels,
         youtubeBlockUnreadableMetadata:
             map['youtubeBlockUnreadableMetadata'] as bool? ?? false,
         youtubeBlockHomeScreen: map['youtubeBlockHomeScreen'] as bool? ?? true,
+        youtubeBlockPipOutsideApp:
+            map['youtubeBlockPipOutsideApp'] as bool? ?? true,
         chromeStudyAllowlistEnabled:
             map['chromeStudyAllowlistEnabled'] as bool? ?? false,
         chromeAllowedSites:

@@ -584,4 +584,23 @@ class MethodChannelService {
 
   Future<bool> isDeviceOwnerApp() async =>
       await _methodChannel.invokeMethod<bool>('isDeviceOwnerApp') ?? false;
+
+  Future<List<Map<String, dynamic>>> searchYoutubeChannels(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.length < 2) return const [];
+    final raw = await _methodChannel.invokeListMethod<dynamic>(
+      'searchYoutubeChannels',
+      {'query': trimmed},
+    );
+    if (raw == null) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> getYoutubeEngineStatus() async =>
+      await _methodChannel
+          .invokeMapMethod<String, dynamic>('getYoutubeEngineStatus') ??
+      const {};
 }

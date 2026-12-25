@@ -55,12 +55,15 @@ class MindfulNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         isListenerActive = true
+        com.mindful.android.services.accessibility.YoutubeChannelEngine.mediaSessionReady = true
+        com.mindful.android.services.accessibility.MindfulAccessibilityService.onNotificationListenerConnected()
         Log.d(TAG, "onListenerConnected: Notifications listener CONNECTED")
         super.onListenerConnected()
     }
 
     override fun onListenerDisconnected() {
         isListenerActive = false
+        com.mindful.android.services.accessibility.YoutubeChannelEngine.mediaSessionReady = false
         Log.d(TAG, "onListenerConnected: Notifications listener DIS-CONNECTED")
 
         super.onListenerDisconnected()
@@ -75,6 +78,13 @@ class MindfulNotificationListenerService : NotificationListenerService() {
         if (!isListenerActive) return
         val packageName = sbn.packageName
         try {
+            // Lightweight media-notification fallback for YouTube Study Mode (ongoing notifications!)
+            if (packageName.contains("youtube", ignoreCase = true) &&
+                sbn.notification.extras?.containsKey(android.app.Notification.EXTRA_MEDIA_SESSION) == true
+            ) {
+                inspectYoutubeMediaNotification(sbn)
+            }
+
             // If from mindful or not clearable or group summery
             val isGroupSummary =
                 sbn.notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0
@@ -143,6 +153,53 @@ class MindfulNotificationListenerService : NotificationListenerService() {
     override fun onBind(intent: Intent): IBinder? {
         return if (intent.action == ServiceBinder.ACTION_BIND_TO_MINDFUL) binder
         else super.onBind(intent)
+    }
+
+    private fun inspectYoutubeMediaNotification(sbn: StatusBarNotification) {
+        runCatching {
+            val extras = sbn.notification.extras ?: return
+            val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)
+                ?.toString()?.trim().orEmpty()
+            val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)
+                ?.toString()?.trim().orEmpty()
+            val subText = extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT)
+                ?.toString()?.trim().orEmpty()
+            if (title.isEmpty() && text.isEmpty()) return
+
+            val lowerTitle = title.lowercase()
+            if (lowerTitle == "advertisement" || lowerTitle == "ad" || lowerTitle == "youtube") return
+
+            val cfg = com.mindful.android.models.StudyConfig.fromJson(
+                SharedPrefsHelper.getSetStudyConfigJson(this, null)
+            )
+            if (!cfg.youtubeStudyEnabled) return
+
+            val channelRaw = text.ifBlank { subText }
+                .substringBefore(" • ")
+                .substringBefore(" · ")
+                .trim()
+            val handles = LinkedHashSet<String>()
+            val names = LinkedHashSet<String>()
+            if (channelRaw.startsWith("@")) {
+                handles.add(com.mindful.android.models.StudyConfig.normalizeHandle(channelRaw))
+            } else if (channelRaw.length >= 2 && !channelRaw.equals("YouTube", true)) {
+                names.add(channelRaw)
+            }
+            if (handles.isEmpty() && names.isEmpty() && title.length < 4) return
+
+            val identity = com.mindful.android.services.accessibility.YoutubeChannelEngine.ChannelIdentity(
+                handles = handles,
+                channelNames = names,
+                videoTitle = title,
+                source = "MediaNotification",
+            )
+            val verdict = com.mindful.android.services.accessibility.YoutubeChannelEngine.evaluateChannel(identity, cfg)
+            // Do not overwrite fresher MediaSession telemetry when already available for this video
+            val engine = com.mindful.android.services.accessibility.YoutubeChannelEngine
+            if (engine.lastVideoTitle != title || engine.lastSource.isBlank() || engine.lastSource == "MediaNotification") {
+                engine.updateTelemetry(identity, verdict)
+            }
+        }
     }
 
     override fun onDestroy() {

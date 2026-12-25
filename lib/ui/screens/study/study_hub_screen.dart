@@ -914,10 +914,20 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
   final _chromeController = TextEditingController();
   Map<String, String> _variantStatuses = {};
 
+  // Live YouTube Channel Engine state
+  Map<String, dynamic> _ytEngineStatus = {};
+  List<YoutubeChannelEntry> _ytSearchResults = [];
+  bool _ytSearching = false;
+  bool _ytSearchAttempted = false;
+  String _ytSearchQuery = '';
+  int _ytSearchSeq = 0;
+  Timer? _ytSearchDebounce;
+
   @override
   void initState() {
     super.initState();
     _loadVariantStatuses();
+    _loadYoutubeEngineStatus();
   }
 
   Future<void> _loadVariantStatuses() async {
@@ -926,11 +936,418 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
     setState(() => _variantStatuses = map);
   }
 
+  Future<void> _loadYoutubeEngineStatus() async {
+    final status = await MethodChannelService.instance.getYoutubeEngineStatus();
+    if (!mounted) return;
+    setState(() => _ytEngineStatus = status);
+  }
+
   @override
   void dispose() {
+    _ytSearchDebounce?.cancel();
     _ytController.dispose();
     _chromeController.dispose();
     super.dispose();
+  }
+
+  void _onYoutubeQueryChanged(String value) {
+    _ytSearchDebounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.length < 2) {
+      setState(() {
+        _ytSearchQuery = trimmed;
+        _ytSearchResults = [];
+        _ytSearching = false;
+        _ytSearchAttempted = false;
+      });
+      return;
+    }
+    setState(() => _ytSearchQuery = trimmed);
+    _ytSearchDebounce = Timer(
+      const Duration(milliseconds: 450),
+      () => _runYoutubeSearch(trimmed),
+    );
+  }
+
+  Future<void> _runYoutubeSearch(String rawQuery) async {
+    final query = rawQuery.trim();
+    if (query.length < 2) return;
+    final seq = ++_ytSearchSeq;
+    setState(() {
+      _ytSearching = true;
+      _ytSearchAttempted = true;
+      _ytSearchQuery = query;
+    });
+    final raw = await MethodChannelService.instance.searchYoutubeChannels(query);
+    if (!mounted || seq != _ytSearchSeq) return;
+    final mode = ref.read(studyConfigProvider).youtubeFilterMode;
+    final listType =
+        mode == StudyConfig.youtubeModeBlocklist ? 'block' : 'allow';
+    final parsed = raw
+        .map((m) => YoutubeChannelEntry.fromJson({...m, 'listType': listType}))
+        .where((e) => e.displayTitle.isNotEmpty)
+        .toList();
+    setState(() {
+      _ytSearchResults = parsed;
+      _ytSearching = false;
+    });
+  }
+
+  bool _isEntryInList(StudyConfig cfg, YoutubeChannelEntry entry, String listType) {
+    final ids = listType == 'block'
+        ? cfg.blockedYoutubeChannelIds
+        : cfg.allowedYoutubeChannelIds;
+    final handles = listType == 'block'
+        ? cfg.blockedYoutubeHandles
+        : cfg.allowedYoutubeHandles;
+    final names = listType == 'block'
+        ? cfg.blockedYoutubeChannelNames
+        : cfg.allowedYoutubeChannelNames;
+    if (entry.channelId.isNotEmpty && ids.contains(entry.channelId)) return true;
+    final normHandle = entry.handle.toLowerCase();
+    if (normHandle.isNotEmpty && handles.contains(normHandle)) return true;
+    final normName = entry.name.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (normName.isNotEmpty && names.contains(normName)) return true;
+    return false;
+  }
+
+  Future<void> _addYoutubeEntry(
+    YoutubeChannelEntry entry, {
+    required String listType,
+  }) async {
+    final isBlock = listType == 'block';
+    final cfg = ref.read(studyConfigProvider);
+    // In Allowlist mode, adding widens access (relaxing rule -> check Invincible Mode).
+    if (!isBlock &&
+        cfg.youtubeStudyEnabled &&
+        !await _canRelaxUnderInvincibleMode(context, ref)) {
+      return;
+    }
+    if (!mounted) return;
+    final latest = ref.read(studyConfigProvider);
+    final notifier = ref.read(studyConfigProvider.notifier);
+
+    final idValid = RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(entry.channelId);
+    final normHandle = entry.handle.trim().toLowerCase();
+    final handleValid = RegExp(r'^@[a-z0-9._-]{3,30}$').hasMatch(normHandle);
+    final normName =
+        entry.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final nameValid = normName.length >= 2;
+
+    if (!idValid && !handleValid && !nameValid) {
+      context.showSnackAlert(
+        "Enter a channel name (min 2 chars), @handle, or UC... ID.",
+      );
+      return;
+    }
+
+    final savedEntry = YoutubeChannelEntry(
+      channelId: idValid ? entry.channelId : '',
+      handle: handleValid ? normHandle : '',
+      name: entry.name.trim(),
+      subscriberText: entry.subscriberText,
+      avatarUrl: entry.avatarUrl,
+      verified: entry.verified,
+      listType: listType,
+    );
+
+    final updatedSaved = [
+      ...latest.youtubeSavedChannels.where(
+        (e) => !(e.listType == listType && e.identityKey == savedEntry.identityKey),
+      ),
+      savedEntry,
+    ];
+
+    final StudyConfig next;
+    if (isBlock) {
+      next = latest.copyWith(
+        blockedYoutubeChannelIds: idValid
+            ? {...latest.blockedYoutubeChannelIds, savedEntry.channelId}.toList()
+            : latest.blockedYoutubeChannelIds,
+        blockedYoutubeHandles: handleValid
+            ? {...latest.blockedYoutubeHandles, normHandle}.toList()
+            : latest.blockedYoutubeHandles,
+        blockedYoutubeChannelNames: nameValid
+            ? {...latest.blockedYoutubeChannelNames, normName}.toList()
+            : latest.blockedYoutubeChannelNames,
+        youtubeSavedChannels: updatedSaved,
+      );
+    } else {
+      next = latest.copyWith(
+        allowedYoutubeChannelIds: idValid
+            ? {...latest.allowedYoutubeChannelIds, savedEntry.channelId}.toList()
+            : latest.allowedYoutubeChannelIds,
+        allowedYoutubeHandles: handleValid
+            ? {...latest.allowedYoutubeHandles, normHandle}.toList()
+            : latest.allowedYoutubeHandles,
+        allowedYoutubeChannelNames: nameValid
+            ? {...latest.allowedYoutubeChannelNames, normName}.toList()
+            : latest.allowedYoutubeChannelNames,
+        youtubeSavedChannels: updatedSaved,
+      );
+    }
+
+    final saved = await notifier.update(next);
+    if (!mounted) return;
+    if (saved) {
+      context.showSnackAlert(
+        isBlock
+            ? "Blocked '${savedEntry.displayTitle}'."
+            : "Allowed '${savedEntry.displayTitle}'.",
+      );
+    } else {
+      context.showSnackAlert("Could not save YouTube channel rule.");
+    }
+  }
+
+  Future<void> _removeYoutubeEntry(YoutubeChannelEntry entry) async {
+    final isBlock = entry.listType == 'block';
+    final cfg = ref.read(studyConfigProvider);
+    // In Blocklist mode, removing a blocked channel weakens protection.
+    if (isBlock &&
+        cfg.youtubeStudyEnabled &&
+        !await _canRelaxUnderInvincibleMode(context, ref)) {
+      return;
+    }
+    if (!mounted) return;
+    final latest = ref.read(studyConfigProvider);
+    final notifier = ref.read(studyConfigProvider.notifier);
+
+    final remainingSaved = latest.youtubeSavedChannels
+        .where(
+          (e) =>
+              !(e.listType == entry.listType && e.identityKey == entry.identityKey),
+        )
+        .toList();
+    final sameListRemaining =
+        remainingSaved.where((e) => e.listType == entry.listType).toList();
+    final normName =
+        entry.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+    bool keepId = entry.channelId.isNotEmpty &&
+        sameListRemaining.any((e) => e.channelId == entry.channelId);
+    bool keepHandle = entry.handle.isNotEmpty &&
+        sameListRemaining.any((e) => e.handle == entry.handle);
+    bool keepName = normName.isNotEmpty &&
+        sameListRemaining.any(
+          (e) =>
+              e.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ') ==
+              normName,
+        );
+
+    final StudyConfig next;
+    if (isBlock) {
+      next = latest.copyWith(
+        blockedYoutubeChannelIds: keepId
+            ? latest.blockedYoutubeChannelIds
+            : latest.blockedYoutubeChannelIds
+                .where((id) => id != entry.channelId)
+                .toList(),
+        blockedYoutubeHandles: keepHandle
+            ? latest.blockedYoutubeHandles
+            : latest.blockedYoutubeHandles
+                .where((h) => h != entry.handle)
+                .toList(),
+        blockedYoutubeChannelNames: keepName
+            ? latest.blockedYoutubeChannelNames
+            : latest.blockedYoutubeChannelNames
+                .where((n) => n != normName)
+                .toList(),
+        youtubeSavedChannels: remainingSaved,
+      );
+    } else {
+      next = latest.copyWith(
+        allowedYoutubeChannelIds: keepId
+            ? latest.allowedYoutubeChannelIds
+            : latest.allowedYoutubeChannelIds
+                .where((id) => id != entry.channelId)
+                .toList(),
+        allowedYoutubeHandles: keepHandle
+            ? latest.allowedYoutubeHandles
+            : latest.allowedYoutubeHandles
+                .where((h) => h != entry.handle)
+                .toList(),
+        allowedYoutubeChannelNames: keepName
+            ? latest.allowedYoutubeChannelNames
+            : latest.allowedYoutubeChannelNames
+                .where((n) => n != normName)
+                .toList(),
+        youtubeSavedChannels: remainingSaved,
+      );
+    }
+    await notifier.update(next);
+  }
+
+  Future<void> _addManualYoutubeQuery(String rawInput, String listType) async {
+    final raw = rawInput.trim();
+    if (raw.isEmpty) return;
+    final isChannelId = RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(raw);
+    final isHandle = raw.startsWith('@') &&
+        RegExp(r'^@[A-Za-z0-9._-]{3,30}$').hasMatch(raw);
+    final entry = YoutubeChannelEntry(
+      channelId: isChannelId ? raw : '',
+      handle: isHandle ? raw.toLowerCase() : '',
+      name: (!isChannelId && !isHandle) ? raw : '',
+      listType: listType,
+    );
+    await _addYoutubeEntry(entry, listType: listType);
+    if (mounted) _ytController.clear();
+  }
+
+  Widget _buildYoutubeAvatar(String avatarUrl, double size) {
+    final safe = avatarUrl.startsWith('https://');
+    if (!safe) {
+      return CircleAvatar(
+        radius: size / 2,
+        child: Icon(FluentIcons.person_20_regular, size: size * 0.55),
+      );
+    }
+    return ClipOval(
+      child: Image.network(
+        avatarUrl,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => CircleAvatar(
+          radius: size / 2,
+          child: Icon(FluentIcons.person_20_regular, size: size * 0.55),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildYoutubeEngineStatusCard(BuildContext context, StudyConfig cfg) {
+    final cs = Theme.of(context).colorScheme;
+    final ready = _ytEngineStatus['mediaSessionReady'] == true;
+    final lastChannel = (_ytEngineStatus['lastChannelName'] as String? ?? '').isNotEmpty
+        ? _ytEngineStatus['lastChannelName'] as String
+        : (_ytEngineStatus['lastHandle'] as String? ?? '');
+    final lastVideo = _ytEngineStatus['lastVideoTitle'] as String? ?? '';
+    final lastSource = _ytEngineStatus['lastSource'] as String? ?? '';
+    final lastVerdict = (_ytEngineStatus['lastVerdict'] as String? ?? 'none').toUpperCase();
+
+    final statusColor = ready ? Colors.green : Colors.amber.shade700;
+
+    return RoundedContainer(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                ready
+                    ? FluentIcons.checkmark_circle_20_filled
+                    : FluentIcons.warning_20_filled,
+                color: statusColor,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: StyledText(
+                  ready
+                      ? "MediaSession Engine Active"
+                      : "Enable Notification Access for Fullscreen Engine",
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: "Refresh engine status",
+                icon: const Icon(FluentIcons.arrow_sync_20_regular, size: 18),
+                onPressed: _loadYoutubeEngineStatus,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          StyledText(
+            ready
+                ? "Reads exact playing channel & video ID directly from YouTube playback (fullscreen, landscape & PiP) and pauses blocked channels immediately."
+                : "Without Notification Access, Mindful can only fall back to screen-reading. Enable it once so blocking works reliably in fullscreen & landscape.",
+            fontSize: 11.5,
+            color: cs.onSurfaceVariant,
+          ),
+          if (!ready) ...[
+            const SizedBox(height: 8),
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                await MethodChannelService.instance
+                    .getAndAskNotificationAccessPermission(askPermissionToo: true);
+                if (!mounted) return;
+                Future.delayed(const Duration(seconds: 2), () {
+                  if (mounted) _loadYoutubeEngineStatus();
+                });
+              },
+              icon: const Icon(FluentIcons.shield_keyhole_20_regular, size: 16),
+              label: const Text("Enable Notification Access"),
+            ),
+          ],
+          if (lastChannel.isNotEmpty || lastVideo.isNotEmpty) ...[
+            const Divider(height: 16),
+            StyledText(
+              "Last detected ($lastSource • $lastVerdict):",
+              fontSize: 11,
+              color: cs.onSurfaceVariant,
+            ),
+            const SizedBox(height: 2),
+            StyledText(
+              lastChannel.isNotEmpty
+                  ? (lastVideo.isNotEmpty ? "$lastChannel — $lastVideo" : lastChannel)
+                  : lastVideo,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              maxLines: 2,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  List<YoutubeChannelEntry> _savedEntriesWithLegacy(
+    StudyConfig cfg,
+    String listType,
+  ) {
+    final saved = cfg.youtubeSavedChannels
+        .where((e) => e.listType == listType)
+        .toList();
+    final ids = listType == 'block'
+        ? cfg.blockedYoutubeChannelIds
+        : cfg.allowedYoutubeChannelIds;
+    final handles = listType == 'block'
+        ? cfg.blockedYoutubeHandles
+        : cfg.allowedYoutubeHandles;
+    final names = listType == 'block'
+        ? cfg.blockedYoutubeChannelNames
+        : cfg.allowedYoutubeChannelNames;
+
+    final coveredIds = saved.map((e) => e.channelId).where((e) => e.isNotEmpty).toSet();
+    final coveredHandles = saved.map((e) => e.handle.toLowerCase()).where((e) => e.isNotEmpty).toSet();
+    final coveredNames = saved
+        .map((e) => e.name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' '))
+        .where((e) => e.isNotEmpty)
+        .toSet();
+
+    final legacy = <YoutubeChannelEntry>[];
+    for (final id in ids) {
+      if (!coveredIds.contains(id)) {
+        legacy.add(YoutubeChannelEntry(channelId: id, listType: listType));
+      }
+    }
+    for (final h in handles) {
+      if (!coveredHandles.contains(h.toLowerCase())) {
+        legacy.add(YoutubeChannelEntry(handle: h, listType: listType));
+      }
+    }
+    for (final n in names) {
+      final norm = n.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      if (!coveredNames.contains(norm)) {
+        legacy.add(YoutubeChannelEntry(name: n, listType: listType));
+      }
+    }
+    return [...saved, ...legacy];
   }
 
   Future<void> _pickTime(int currentTod, ValueChanged<int> onPicked) async {
@@ -958,17 +1375,26 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
         .where((e) => _isDisplayableStudyApp(e.value))
         .toList()
       ..sort((a, b) => a.value.name.compareTo(b.value.name));
+    final isBlocklistMode =
+        cfg.youtubeFilterMode == StudyConfig.youtubeModeBlocklist;
+    final activeListType = isBlocklistMode ? 'block' : 'allow';
+    final allowEntries = _savedEntriesWithLegacy(cfg, 'allow');
+    final blockEntries = _savedEntriesWithLegacy(cfg, 'block');
+    final activeEntries = isBlocklistMode ? blockEntries : allowEntries;
+    final cs = Theme.of(context).colorScheme;
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
         // --- YouTube Study Mode ---
-        ContentSectionHeader(title: "YouTube Study Mode").sliver,
+        ContentSectionHeader(title: "YouTube Channel Engine").sliver,
+        _buildYoutubeEngineStatusCard(context, cfg).sliver,
         DefaultListTile(
           position: ItemPosition.top,
-          titleText: "Enable YouTube Study Mode",
-          subtitleText:
-              "Allow only approved channel names, @handles, or UC... IDs. Also switchable from the YouTube popup in every focus mode.",
+          titleText: "Enable YouTube Channel Filter",
+          subtitleText: isBlocklistMode
+              ? "Blocklist mode: pause and exit only the specific channels you block."
+              : "Allowlist mode: allow only approved study channels and pause everything else.",
           switchValue: cfg.youtubeStudyEnabled,
           onPressed: () async {
             if (cfg.youtubeStudyEnabled &&
@@ -984,7 +1410,7 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.mid,
           titleText: "Block YouTube Home Screen (Search only)",
           subtitleText:
-              "Redirects YouTube's distracting Home feed straight to the Search bar when Study Mode is active.",
+              "Redirects YouTube's distracting Home feed straight to the Search bar when active.",
           switchValue: cfg.youtubeBlockHomeScreen,
           onPressed: () async {
             if (cfg.youtubeBlockHomeScreen &&
@@ -1000,10 +1426,28 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           },
         ).sliver,
         DefaultListTile(
-          position: ItemPosition.bottom,
-          titleText: "Block if channel metadata unavailable",
+          position: ItemPosition.mid,
+          titleText: "Block YouTube floating mini-player (PiP)",
           subtitleText:
-              "OFF avoids 'metadata unavailable' errors in fullscreen or modern YouTube layouts while still blocking unapproved channels.",
+              "Default ON: pauses and closes YouTube's minimised floating window when you exit YouTube (during Study Mode or Focus). Restricted channels are always stopped in mini-players.",
+          switchValue: cfg.youtubeBlockPipOutsideApp,
+          onPressed: () async {
+            if (cfg.youtubeBlockPipOutsideApp &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            notifier.update(
+              cfg.copyWith(
+                youtubeBlockPipOutsideApp: !cfg.youtubeBlockPipOutsideApp,
+              ),
+            );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Strict unknown-channel blocking (Allowlist)",
+          subtitleText:
+              "Only applies in Allowlist mode: blocks playback if channel info cannot be verified.",
           switchValue: cfg.youtubeBlockUnreadableMetadata,
           onPressed: () async {
             if (!cfg.youtubeBlockUnreadableMetadata &&
@@ -1026,119 +1470,238 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           },
         ).sliver,
         Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: StudyConfig.youtubeModeAllowlist,
+                  icon: Icon(FluentIcons.shield_checkmark_20_regular, size: 16),
+                  label: Text("Allowlist"),
+                ),
+                ButtonSegment(
+                  value: StudyConfig.youtubeModeBlocklist,
+                  icon: Icon(FluentIcons.prohibited_20_regular, size: 16),
+                  label: Text("Blocklist"),
+                ),
+              ],
+              selected: {cfg.youtubeFilterMode},
+              onSelectionChanged: (sel) async {
+                final nextMode = sel.first;
+                if (nextMode == cfg.youtubeFilterMode) return;
+                // Switching Allowlist -> Blocklist widens access under Invincible Mode.
+                if (cfg.youtubeStudyEnabled &&
+                    cfg.youtubeFilterMode == StudyConfig.youtubeModeAllowlist &&
+                    nextMode == StudyConfig.youtubeModeBlocklist &&
+                    !await _canRelaxUnderInvincibleMode(context, ref)) {
+                  return;
+                }
+                await notifier.update(cfg.copyWith(youtubeFilterMode: nextMode));
+              },
+            ),
+          ),
+        ).sliver,
+        Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: _ytController,
-                  decoration: const InputDecoration(
-                    hintText: "Channel name, @handle, or UC... ID",
-                    border: OutlineInputBorder(),
+                  textInputAction: TextInputAction.search,
+                  onChanged: _onYoutubeQueryChanged,
+                  onSubmitted: _runYoutubeSearch,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(FluentIcons.search_20_regular, size: 18),
+                    suffixIcon: _ytController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(FluentIcons.dismiss_16_regular, size: 16),
+                            onPressed: () {
+                              _ytSearchDebounce?.cancel();
+                              _ytController.clear();
+                              setState(() {
+                                _ytSearchQuery = '';
+                                _ytSearchResults = [];
+                                _ytSearching = false;
+                                _ytSearchAttempted = false;
+                              });
+                            },
+                          )
+                        : null,
+                    hintText: isBlocklistMode
+                        ? "Search YouTube channels to block, @handle, or URL"
+                        : "Search YouTube channels to allow, @handle, or URL",
+                    border: const OutlineInputBorder(),
                     isDense: true,
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               FilledButton(
-                onPressed: () async {
-                  // Adding to the allowlist widens access (relaxing rule)
-                  if (cfg.youtubeStudyEnabled &&
-                      !await _canRelaxUnderInvincibleMode(context, ref)) {
-                    return;
-                  }
-                  if (!context.mounted) return;
-                  final raw = _ytController.text.trim();
-                  if (raw.isEmpty) return;
-                  final isChannelId =
-                      RegExp(r'^UC[A-Za-z0-9_-]{22}$').hasMatch(raw);
-                  final isHandle = raw.startsWith('@') &&
-                      RegExp(r'^@[A-Za-z0-9._-]{3,30}$').hasMatch(raw);
-                  final latest = ref.read(studyConfigProvider);
-                  final bool saved;
-                  if (isChannelId) {
-                    saved = await notifier.update(latest.copyWith(
-                      allowedYoutubeChannelIds: [
-                        ...latest.allowedYoutubeChannelIds
-                            .where((id) => id != raw),
-                        raw,
-                      ],
-                    ));
-                  } else if (isHandle) {
-                    final handle = raw.toLowerCase();
-                    saved = await notifier.update(latest.copyWith(
-                      allowedYoutubeHandles: [
-                        ...latest.allowedYoutubeHandles
-                            .where((h) => h != handle),
-                        handle,
-                      ],
-                    ));
-                  } else if (raw.length >= 2) {
-                    final normalizedName =
-                        raw.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-                    saved = await notifier.update(latest.copyWith(
-                      allowedYoutubeChannelNames: [
-                        ...latest.allowedYoutubeChannelNames
-                            .where((n) => n != normalizedName),
-                        normalizedName,
-                      ],
-                    ));
-                  } else {
-                    context.showSnackAlert(
-                      "Enter a channel name (min 2 chars), @handle, or UC... ID.",
-                    );
-                    return;
-                  }
-                  if (!context.mounted) return;
-                  if (saved) {
-                    _ytController.clear();
-                  } else {
-                    context.showSnackAlert(
-                      "The allowlist change could not be saved.",
-                    );
-                  }
-                },
-                child: const Text("Add"),
+                onPressed: _ytSearching
+                    ? null
+                    : () => _runYoutubeSearch(_ytController.text),
+                child: _ytSearching
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text("Search"),
               ),
             ],
           ),
         ).sliver,
-        if (cfg.allowedYoutubeChannelIds.isNotEmpty ||
-            cfg.allowedYoutubeHandles.isNotEmpty ||
-            cfg.allowedYoutubeChannelNames.isNotEmpty)
+        if (_ytSearching)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                StyledText(
+                  "Searching YouTube for '$_ytSearchQuery'...",
+                  fontSize: 12,
+                  color: cs.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ).sliver,
+        if (!_ytSearching && _ytSearchResults.isNotEmpty)
+          RoundedContainer(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Column(
+              children: _ytSearchResults.map((ch) {
+                final alreadySaved = _isEntryInList(cfg, ch, activeListType);
+                final subParts = [
+                  if (ch.handle.isNotEmpty) ch.handle,
+                  if (ch.subscriberText.isNotEmpty) ch.subscriberText,
+                ];
+                return ListTile(
+                  dense: true,
+                  leading: _buildYoutubeAvatar(ch.avatarUrl, 36),
+                  title: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          ch.displayTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      if (ch.verified) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          FluentIcons.checkmark_starburst_16_filled,
+                          size: 14,
+                          color: cs.primary,
+                        ),
+                      ],
+                    ],
+                  ),
+                  subtitle: Text(
+                    subParts.isNotEmpty
+                        ? subParts.join(' • ')
+                        : (ch.channelId.isNotEmpty ? ch.channelId : 'YouTube channel'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: alreadySaved
+                      ? OutlinedButton(
+                          onPressed: () => _removeYoutubeEntry(
+                            YoutubeChannelEntry(
+                              channelId: ch.channelId,
+                              handle: ch.handle,
+                              name: ch.name,
+                              listType: activeListType,
+                            ),
+                          ),
+                          child: Text(isBlocklistMode ? "Blocked" : "Allowed"),
+                        )
+                      : FilledButton.tonal(
+                          style: isBlocklistMode
+                              ? FilledButton.styleFrom(
+                                  backgroundColor: cs.errorContainer,
+                                  foregroundColor: cs.onErrorContainer,
+                                )
+                              : null,
+                          onPressed: () => _addYoutubeEntry(
+                            ch,
+                            listType: activeListType,
+                          ),
+                          child: Text(isBlocklistMode ? "Block" : "Allow"),
+                        ),
+                );
+              }).toList(),
+            ),
+          ).sliver,
+        if (!_ytSearching && _ytSearchAttempted && _ytSearchResults.isEmpty && _ytSearchQuery.length >= 2)
+          RoundedContainer(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: StyledText(
+                    "No live results for '$_ytSearchQuery'. You may be offline or YouTube changed search markup.",
+                    fontSize: 12,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => _addManualYoutubeQuery(
+                    _ytSearchQuery,
+                    activeListType,
+                  ),
+                  child: Text(isBlocklistMode ? "Block manually" : "Allow manually"),
+                ),
+              ],
+            ),
+          ).sliver,
+        Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 4),
+          child: StyledText(
+            isBlocklistMode
+                ? "Blocked channels (${activeEntries.length})"
+                : "Allowed study channels (${activeEntries.length})",
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurfaceVariant,
+          ),
+        ).sliver,
+        if (activeEntries.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: StyledText(
+              isBlocklistMode
+                  ? "No channels blocked yet. Search above to block distracting channels."
+                  : "No study channels allowed yet. Search above to allow trusted channels.",
+              fontSize: 12,
+              color: cs.onSurfaceVariant,
+            ),
+          ).sliver
+        else
           Wrap(
             spacing: 8,
-            children: [
-              ...cfg.allowedYoutubeChannelIds.map(
-                (id) => Chip(
-                  label: Text(id),
-                  onDeleted: () => notifier.update(cfg.copyWith(
-                    allowedYoutubeChannelIds: cfg.allowedYoutubeChannelIds
-                        .where((e) => e != id)
-                        .toList(),
-                  )),
-                ),
-              ),
-              ...cfg.allowedYoutubeHandles.map(
-                (h) => Chip(
-                  label: Text(h),
-                  onDeleted: () => notifier.update(cfg.copyWith(
-                    allowedYoutubeHandles:
-                        cfg.allowedYoutubeHandles.where((e) => e != h).toList(),
-                  )),
-                ),
-              ),
-              ...cfg.allowedYoutubeChannelNames.map(
-                (name) => Chip(
-                  label: Text(name),
-                  onDeleted: () => notifier.update(cfg.copyWith(
-                    allowedYoutubeChannelNames: cfg.allowedYoutubeChannelNames
-                        .where((e) => e != name)
-                        .toList(),
-                  )),
-                ),
-              ),
-            ],
+            runSpacing: 6,
+            children: activeEntries.map((entry) {
+              final subtitle = entry.handle.isNotEmpty && entry.name.isNotEmpty
+                  ? "${entry.name} (${entry.handle})"
+                  : entry.displayTitle;
+              return Chip(
+                avatar: _buildYoutubeAvatar(entry.avatarUrl, 22),
+                label: Text(subtitle, overflow: TextOverflow.ellipsis),
+                onDeleted: () => _removeYoutubeEntry(entry),
+              );
+            }).toList(),
           ).sliver,
 
         // --- Chrome Study Allowlist ---

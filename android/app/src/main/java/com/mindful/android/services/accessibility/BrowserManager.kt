@@ -23,8 +23,10 @@ class BrowserManager(
     private val shortsPlatformManager: ShortsPlatformManager,
     private val studyContentManager: StudyContentManager,
     private val blockedContentGoBack: (customAction: Int?, customMessage: String?) -> Unit,
+    private val isPackageForeground: (String) -> Boolean = { true },
 ) {
     private var mLastRedirectedUrl = ""
+    @Volatile private var lastYoutubeLookupKey = ""
     private val throttler: Throttler = Throttler(1000L)
 
 
@@ -90,9 +92,67 @@ class BrowserManager(
             // Block short form content
             shortsPlatformManager.checkAndBlockShortsOnBrowser(wellbeing, url) -> return
 
+            // YouTube Study Mode channel enforcement for browser tabs
+            studyConfig.youtubeStudyEnabled &&
+                isYoutubeHost(host) &&
+                checkYoutubeBrowserUrl(packageName, url, studyConfig) -> return
+
             // Activate safe search if NSFW is blocked
             wellbeing.blockNsfwSites -> applySafeSearch(packageName, url, host)
         }
+    }
+
+    private fun isYoutubeHost(host: String): Boolean {
+        val norm = Utils.normalizeHost(host)
+        return norm == "youtu.be" || norm == "youtube.com" || norm.endsWith(".youtube.com")
+    }
+
+    private fun checkYoutubeBrowserUrl(
+        packageName: String,
+        url: String,
+        studyConfig: StudyConfig,
+    ): Boolean {
+        // 1. Direct channel URL (/@handle or /channel/UC...)
+        val channelHint = YoutubeChannelEngine.extractChannelHintFromUrl(url)
+        if (channelHint != null) {
+            lastYoutubeLookupKey = ""
+            val verdict = YoutubeChannelEngine.evaluateChannel(channelHint, studyConfig)
+            YoutubeChannelEngine.updateTelemetry(channelHint, verdict)
+            if (verdict == YoutubeChannelEngine.Verdict.BLOCKED) {
+                blockedContentGoBack.invoke(
+                    null,
+                    "Channel '${channelHint.displayLabel()}' is blocked by YouTube Study Mode."
+                )
+                return true
+            }
+            return false
+        }
+
+        // 2. Direct video URL -> cached oEmbed lookup -> allowlist/blocklist verdict
+        val videoId = YoutubeChannelEngine.extractVideoIdFromUrl(url) ?: return false
+        lastYoutubeLookupKey = videoId
+        YoutubeChannelEngine.resolveVideoAsync(videoId = videoId) { resolved ->
+            if (resolved == null || lastYoutubeLookupKey != videoId) return@resolveVideoAsync
+            val identity = YoutubeChannelEngine.ChannelIdentity(
+                channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else emptySet(),
+                handles = if (resolved.handle.isNotEmpty()) setOf(resolved.handle) else emptySet(),
+                channelNames = if (resolved.name.isNotEmpty()) setOf(resolved.name) else emptySet(),
+                videoId = videoId,
+                source = "Browser URL (oEmbed)",
+            )
+            val verdict = YoutubeChannelEngine.evaluateChannel(identity, studyConfig)
+            YoutubeChannelEngine.updateTelemetry(identity, verdict)
+            if (verdict == YoutubeChannelEngine.Verdict.BLOCKED &&
+                lastYoutubeLookupKey == videoId &&
+                isPackageForeground(packageName)
+            ) {
+                blockedContentGoBack.invoke(
+                    null,
+                    "Channel '${identity.displayLabel()}' is blocked by YouTube Study Mode."
+                )
+            }
+        }
+        return false
     }
 
     private fun isHostInNsfwMap(host: String): Boolean {

@@ -9,11 +9,16 @@ import java.util.Locale
 data class StudyConfig(
     // YouTube Study Mode
     val youtubeStudyEnabled: Boolean = false,
+    val youtubeFilterMode: String = YOUTUBE_MODE_ALLOWLIST,
     val allowedYoutubeChannelIds: Set<String> = emptySet(),
     val allowedYoutubeHandles: Set<String> = emptySet(),
     val allowedYoutubeChannelNames: Set<String> = emptySet(),
+    val blockedYoutubeChannelIds: Set<String> = emptySet(),
+    val blockedYoutubeHandles: Set<String> = emptySet(),
+    val blockedYoutubeChannelNames: Set<String> = emptySet(),
     val youtubeBlockUnreadableMetadata: Boolean = false,
     val youtubeBlockHomeScreen: Boolean = true,
+    val youtubeBlockPipOutsideApp: Boolean = true,
 
     // Chrome Study Allowlist (focus-session policy)
     val chromeStudyAllowlistEnabled: Boolean = false,
@@ -77,6 +82,11 @@ data class StudyConfig(
             allowedYoutubeHandles.isNotEmpty() ||
             allowedYoutubeChannelNames.isNotEmpty()
 
+    val hasYoutubeBlocklist: Boolean
+        get() = blockedYoutubeChannelIds.isNotEmpty() ||
+            blockedYoutubeHandles.isNotEmpty() ||
+            blockedYoutubeChannelNames.isNotEmpty()
+
     /** Evaluate policy changes natively; the Flutter controls are not a trust boundary. */
     fun weakens(previous: StudyConfig): Boolean {
         fun inChatWindow(config: StudyConfig, minute: Int): Boolean {
@@ -88,12 +98,27 @@ data class StudyConfig(
                 else -> minute >= start || minute < end
             }
         }
-        return (previous.youtubeStudyEnabled && (!youtubeStudyEnabled ||
-                !previous.allowedYoutubeChannelIds.containsAll(allowedYoutubeChannelIds) ||
-                !previous.allowedYoutubeHandles.containsAll(allowedYoutubeHandles) ||
-                !previous.allowedYoutubeChannelNames.containsAll(allowedYoutubeChannelNames) ||
+        val youtubeWeakened = previous.youtubeStudyEnabled && (
+            !youtubeStudyEnabled ||
+                (previous.youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST &&
+                    youtubeFilterMode == YOUTUBE_MODE_BLOCKLIST) ||
+                (previous.youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST &&
+                    youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST && (
+                    !previous.allowedYoutubeChannelIds.containsAll(allowedYoutubeChannelIds) ||
+                        !previous.allowedYoutubeHandles.containsAll(allowedYoutubeHandles) ||
+                        !previous.allowedYoutubeChannelNames.containsAll(allowedYoutubeChannelNames)
+                    )) ||
+                (previous.youtubeFilterMode == YOUTUBE_MODE_BLOCKLIST &&
+                    youtubeFilterMode == YOUTUBE_MODE_BLOCKLIST && (
+                    !blockedYoutubeChannelIds.containsAll(previous.blockedYoutubeChannelIds) ||
+                        !blockedYoutubeHandles.containsAll(previous.blockedYoutubeHandles) ||
+                        !blockedYoutubeChannelNames.containsAll(previous.blockedYoutubeChannelNames)
+                    )) ||
                 (previous.youtubeBlockUnreadableMetadata && !youtubeBlockUnreadableMetadata) ||
-                (previous.youtubeBlockHomeScreen && !youtubeBlockHomeScreen))) ||
+                (previous.youtubeBlockHomeScreen && !youtubeBlockHomeScreen)
+            )
+        return youtubeWeakened ||
+            (previous.youtubeBlockPipOutsideApp && !youtubeBlockPipOutsideApp) ||
             (previous.chromeStudyAllowlistEnabled && (!chromeStudyAllowlistEnabled ||
                 !previous.chromeAllowedSites.containsAll(chromeAllowedSites) ||
                 (previous.chromeBlockUnreadableUrl && !chromeBlockUnreadableUrl))) ||
@@ -126,6 +151,8 @@ data class StudyConfig(
     }
 
     companion object {
+        const val YOUTUBE_MODE_ALLOWLIST = "allowlist"
+        const val YOUTUBE_MODE_BLOCKLIST = "blocklist"
         val DEFAULT_SUBJECTS = listOf("Class 11", "JLPT N4", "Error Review", "Revision")
 
         fun normalizeHandle(raw: String): String {
@@ -197,6 +224,19 @@ data class StudyConfig(
                 val rawNames = JsonUtils.parseStringSet(
                     obj.optJSONArray("allowedYoutubeChannelNames")?.toString()
                 )
+                val rawBlockedChannelIds = JsonUtils.parseStringSet(
+                    obj.optJSONArray("blockedYoutubeChannelIds")?.toString()
+                )
+                val rawBlockedHandles = JsonUtils.parseStringSet(
+                    obj.optJSONArray("blockedYoutubeHandles")?.toString()
+                )
+                val rawBlockedNames = JsonUtils.parseStringSet(
+                    obj.optJSONArray("blockedYoutubeChannelNames")?.toString()
+                )
+                val filterMode = when (obj.optString("youtubeFilterMode", YOUTUBE_MODE_ALLOWLIST)) {
+                    YOUTUBE_MODE_BLOCKLIST -> YOUTUBE_MODE_BLOCKLIST
+                    else -> YOUTUBE_MODE_ALLOWLIST
+                }
                 val rawChromeSites = JsonUtils.parseStringSet(
                     obj.optJSONArray("chromeAllowedSites")?.toString()
                 )
@@ -217,6 +257,7 @@ data class StudyConfig(
 
                 StudyConfig(
                     youtubeStudyEnabled = obj.optBoolean("youtubeStudyEnabled", false),
+                    youtubeFilterMode = filterMode,
                     allowedYoutubeChannelIds = rawChannelIds
                         .map { normalizeChannelId(it) }
                         .filter { it.matches(Regex("UC[a-zA-Z0-9_-]{22}")) }
@@ -229,8 +270,21 @@ data class StudyConfig(
                         .map { normalizeChannelName(it) }
                         .filter { it.length >= 2 }
                         .toSet(),
+                    blockedYoutubeChannelIds = rawBlockedChannelIds
+                        .map { normalizeChannelId(it) }
+                        .filter { it.matches(Regex("UC[a-zA-Z0-9_-]{22}")) }
+                        .toSet(),
+                    blockedYoutubeHandles = rawBlockedHandles
+                        .map { normalizeHandle(it) }
+                        .filter { it.matches(Regex("@[a-z0-9._-]{3,30}")) }
+                        .toSet(),
+                    blockedYoutubeChannelNames = rawBlockedNames
+                        .map { normalizeChannelName(it) }
+                        .filter { it.length >= 2 }
+                        .toSet(),
                     youtubeBlockUnreadableMetadata = obj.optBoolean("youtubeBlockUnreadableMetadata", false),
                     youtubeBlockHomeScreen = obj.optBoolean("youtubeBlockHomeScreen", true),
+                    youtubeBlockPipOutsideApp = obj.optBoolean("youtubeBlockPipOutsideApp", true),
                     chromeStudyAllowlistEnabled = obj.optBoolean("chromeStudyAllowlistEnabled", false),
                     chromeAllowedSites = rawChromeSites
                         .mapNotNull { parseStudyHost(it) }

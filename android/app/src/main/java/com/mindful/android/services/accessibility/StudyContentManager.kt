@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Enforces study-focused content controls:
- * 1. YouTube Study Mode (canonical channel ID or exact normalized @handle allowlist)
+ * 1. YouTube Study Mode (multi-signal: MediaSession + oEmbed/search + Accessibility, allowlist & blocklist)
  * 2. Instagram Direct-only (keeps inbox/threads open; blocks feed, Stories, Reels, Explore)
  * 3. Chrome Study Allowlist (permits only configured sites during active focus session)
  */
@@ -19,6 +19,8 @@ class StudyContentManager(
     private val context: Context,
     private val onBlocked: (reason: String, detail: String?) -> Unit,
     private val onMetadataPending: (packageName: String) -> Unit,
+    private val mediaSessionIdentityProvider: () -> YoutubeChannelEngine.ChannelIdentity? = { null },
+    private val isPackageForeground: (String) -> Boolean = { true },
 ) {
     companion object {
         private const val TAG = "Mindful.StudyContentManager"
@@ -385,45 +387,10 @@ class StudyContentManager(
         return ExtractedYoutubeIdentity(ids, handles, names)
     }
 
-    private fun isIdentityAllowed(
-        identity: ExtractedYoutubeIdentity,
-        config: StudyConfig,
-    ): Boolean {
-        if (identity.channelIds.any { it in config.allowedYoutubeChannelIds }) return true
-
-        val normalizedHandles = config.allowedYoutubeHandles
-            .map { StudyConfig.normalizeHandle(it) }
-            .toSet()
-        if (identity.handles.any { it in normalizedHandles }) return true
-
-        val allowedCompactKeys = buildSet {
-            config.allowedYoutubeHandles.forEach { add(StudyConfig.compactKey(it)) }
-            config.allowedYoutubeChannelNames.forEach { add(StudyConfig.compactKey(it)) }
-        }.filter { it.length >= 2 }.toSet()
-
-        val allowedNormalizedNames = config.allowedYoutubeChannelNames
-            .map { StudyConfig.normalizeChannelName(it) }
-            .toSet()
-
-        for (rawName in identity.channelNames) {
-            val norm = StudyConfig.normalizeChannelName(rawName)
-            val compact = StudyConfig.compactKey(rawName)
-            if (norm in allowedNormalizedNames) return true
-            if (compact.length >= 2 && compact in allowedCompactKeys) return true
-            // Match channel names with suffixes like "Physics Wallah - Alakh Pandey"
-            if (allowedNormalizedNames.any { allow ->
-                    allow.length >= 4 && (norm == allow || norm.startsWith("$allow ") || norm.startsWith("$allow -"))
-                }
-            ) {
-                return true
-            }
-        }
-        return false
-    }
-
     /**
      * Checks YouTube Study Mode for Home-screen blocking (search-only) and watch screens.
-     * Independent from Mindful's Shorts blocking.
+     * Combines MediaSession metadata (authoritative in fullscreen/Litho), Accessibility fallback,
+     * and YouTube oEmbed/search verification for both Allowlist and Blocklist modes.
      */
     @Synchronized
     fun checkYouTubeStudyMode(
@@ -464,10 +431,81 @@ class StudyContentManager(
         }
 
         val videoTitle = extractVideoTitle(node, packageName)
-        val identity = extractYoutubeIdentity(node, packageName)
-        val nowMs = System.currentTimeMillis()
+        val axIdentity = extractYoutubeIdentity(node, packageName)
+        val msIdentity = mediaSessionIdentityProvider()
 
-        if (identity.isEmpty) {
+        // Prefer authoritative MediaSession metadata when Accessibility missed it (Litho/fullscreen)
+        // or when titles agree; avoid stale MediaSession from a previously paused video when AX has fresh info.
+        val msMatchesCurrent = msIdentity != null && !msIdentity.isEmpty && (
+            axIdentity.isEmpty ||
+                videoTitle == null ||
+                msIdentity.videoTitle.isBlank() ||
+                msIdentity.videoTitle.equals(videoTitle, true) ||
+                msIdentity.channelNames.any { m -> axIdentity.channelNames.any { a -> a.equals(m, true) } }
+            )
+
+        val effectiveIdentity = when {
+            msMatchesCurrent && !axIdentity.isEmpty -> YoutubeChannelEngine.ChannelIdentity(
+                channelIds = axIdentity.channelIds + msIdentity!!.channelIds,
+                handles = axIdentity.handles + msIdentity.handles,
+                channelNames = axIdentity.channelNames + msIdentity.channelNames,
+                videoTitle = videoTitle ?: msIdentity.videoTitle,
+                videoId = msIdentity.videoId,
+                source = "MediaSession+UI",
+            )
+            msMatchesCurrent -> msIdentity!!.copy(
+                videoTitle = msIdentity.videoTitle.ifBlank { videoTitle.orEmpty() }
+            )
+            !axIdentity.isEmpty -> YoutubeChannelEngine.ChannelIdentity(
+                channelIds = axIdentity.channelIds,
+                handles = axIdentity.handles,
+                channelNames = axIdentity.channelNames,
+                videoTitle = videoTitle.orEmpty(),
+                source = "Accessibility",
+            )
+            else -> YoutubeChannelEngine.ChannelIdentity(
+                videoTitle = videoTitle.orEmpty(),
+                source = "Accessibility",
+            )
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val isBlocklist = studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST
+
+        if (effectiveIdentity.isEmpty) {
+            // Try resolving from video title asynchronously (e.g. Litho hid channel bar but title exists)
+            if (!videoTitle.isNullOrBlank() && videoTitle.length >= 4) {
+                YoutubeChannelEngine.resolveVideoAsync(title = videoTitle) { resolved ->
+                    if (resolved == null) return@resolveVideoAsync
+                    val resolvedId = YoutubeChannelEngine.ChannelIdentity(
+                        channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else emptySet(),
+                        handles = if (resolved.handle.isNotEmpty()) setOf(resolved.handle) else emptySet(),
+                        channelNames = if (resolved.name.isNotEmpty()) setOf(resolved.name) else emptySet(),
+                        videoTitle = videoTitle,
+                        source = "YouTube Search",
+                    )
+                    val resolvedVerdict = YoutubeChannelEngine.evaluateChannel(resolvedId, studyConfig)
+                    YoutubeChannelEngine.updateTelemetry(resolvedId, resolvedVerdict)
+                    if (resolvedVerdict == YoutubeChannelEngine.Verdict.BLOCKED &&
+                        isPackageForeground(packageName)
+                    ) {
+                        val found = resolvedId.displayLabel()
+                        val msg = if (isBlocklist) {
+                            "Channel '$found' is on your YouTube blocked list."
+                        } else {
+                            "Channel '$found' is not on your YouTube Study allowlist."
+                        }
+                        onBlocked("YOUTUBE_STUDY", msg)
+                    }
+                }
+            }
+
+            // Never fail-close when using Blocklist mode.
+            if (isBlocklist) {
+                resetYoutubeMetadataRetries()
+                return
+            }
+
             // Keep playing if this video/fullscreen session was already approved recently
             val cacheFresh = (nowMs - lastApprovedAtMs) < FULLSCREEN_APPROVAL_TTL_MS
             val sameVideoOrFullscreen = lastApprovedVideoTitle == null ||
@@ -478,8 +516,6 @@ class StudyContentManager(
                 return
             }
 
-            // If user opted into strict fail-closed blocking, retry briefly before blocking.
-            // Otherwise, allow gracefully when YouTube's Litho player hides metadata (e.g. fullscreen/tablet).
             if (!studyConfig.youtubeBlockUnreadableMetadata) {
                 resetYoutubeMetadataRetries()
                 return
@@ -508,21 +544,68 @@ class StudyContentManager(
         }
 
         resetYoutubeMetadataRetries()
-        if (isIdentityAllowed(identity, studyConfig)) {
-            lastApprovedVideoTitle = videoTitle
+        val verdict = YoutubeChannelEngine.evaluateChannel(effectiveIdentity, studyConfig)
+        YoutubeChannelEngine.updateTelemetry(effectiveIdentity, verdict)
+
+        if (verdict == YoutubeChannelEngine.Verdict.ALLOWED) {
+            lastApprovedVideoTitle = videoTitle ?: effectiveIdentity.videoTitle.ifBlank { null }
             lastApprovedAtMs = nowMs
             return
         }
 
-        // Unapproved channel detected — clear approval cache and block!
-        lastApprovedVideoTitle = null
-        lastApprovedAtMs = 0L
-        val found = identity.displayLabel()
-        Log.d(TAG, "checkYouTubeStudyMode: Blocking unapproved channel: $found")
-        onBlocked(
-            "YOUTUBE_STUDY",
-            "Channel '$found' is not on your YouTube Study allowlist."
-        )
+        if (verdict == YoutubeChannelEngine.Verdict.BLOCKED) {
+            // Avoid false blocks when allowlist contains canonical UC... IDs and we only scraped display name.
+            val needsIdCheck = !isBlocklist &&
+                studyConfig.allowedYoutubeChannelIds.isNotEmpty() &&
+                effectiveIdentity.channelIds.isEmpty() &&
+                !studyConfig.youtubeBlockUnreadableMetadata
+            if (needsIdCheck) {
+                YoutubeChannelEngine.resolveVideoAsync(
+                    videoId = effectiveIdentity.videoId,
+                    title = effectiveIdentity.videoTitle,
+                    artist = effectiveIdentity.channelNames.firstOrNull().orEmpty(),
+                ) { resolved ->
+                    val enriched = if (resolved != null) {
+                        effectiveIdentity.copy(
+                            channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else effectiveIdentity.channelIds,
+                            handles = if (resolved.handle.isNotEmpty()) effectiveIdentity.handles + resolved.handle else effectiveIdentity.handles,
+                            channelNames = if (resolved.name.isNotEmpty()) effectiveIdentity.channelNames + resolved.name else effectiveIdentity.channelNames,
+                            source = if (effectiveIdentity.videoId.isNotEmpty()) "YouTube oEmbed" else "YouTube Search",
+                        )
+                    } else {
+                        effectiveIdentity
+                    }
+                    val verifiedVerdict = YoutubeChannelEngine.evaluateChannel(enriched, studyConfig)
+                    YoutubeChannelEngine.updateTelemetry(enriched, verifiedVerdict)
+                    if (verifiedVerdict == YoutubeChannelEngine.Verdict.BLOCKED) {
+                        lastApprovedVideoTitle = null
+                        lastApprovedAtMs = 0L
+                        if (isPackageForeground(packageName)) {
+                            onBlocked(
+                                "YOUTUBE_STUDY",
+                                "Channel '${enriched.displayLabel()}' is not on your YouTube Study allowlist."
+                            )
+                        }
+                    } else {
+                        lastApprovedVideoTitle = videoTitle ?: enriched.videoTitle.ifBlank { null }
+                        lastApprovedAtMs = System.currentTimeMillis()
+                    }
+                }
+                return
+            }
+
+            // Blocked channel detected — clear approval cache and block!
+            lastApprovedVideoTitle = null
+            lastApprovedAtMs = 0L
+            val found = effectiveIdentity.displayLabel()
+            val msg = if (isBlocklist) {
+                "Channel '$found' is on your YouTube blocked list."
+            } else {
+                "Channel '$found' is not on your YouTube Study allowlist."
+            }
+            Log.d(TAG, "checkYouTubeStudyMode: Blocking channel ($found, mode=${studyConfig.youtubeFilterMode})")
+            onBlocked("YOUTUBE_STUDY", msg)
+        }
     }
 
     fun resetYoutubeMetadataRetries() {

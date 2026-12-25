@@ -72,6 +72,13 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         @Volatile
         var navigationGraceUntilElapsed: Long = 0L
 
+        @Volatile
+        private var activeInstanceRef: java.lang.ref.WeakReference<MindfulAccessibilityService>? = null
+
+        fun onNotificationListenerConnected() {
+            activeInstanceRef?.get()?.refreshYoutubeMediaMonitor()
+        }
+
         fun grantNavigationGraceStatic(durationMs: Long = 2_000L) {
             navigationGraceUntilElapsed = android.os.SystemClock.elapsedRealtime() + durationMs
         }
@@ -102,6 +109,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private var lastMultiWindowBlockElapsed = -1000L
     private var lastShadeBlockElapsed = -1000L
     private var lastShadeToastElapsed = -2500L
+    private var lastPipBlockElapsed = -2000L
+    private var lastPipToastElapsed = -3000L
+    private val pipRetryRunnable = Runnable {
+        if (!destroyed) handleYoutubePipIfNeeded(isRetry = true)
+    }
     private var bottomShieldView: android.view.View? = null
     private var blackoutShieldRequested: Boolean = false
     private lateinit var floatingToolsManager: FocusFloatingToolsManager
@@ -135,12 +147,22 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private lateinit var browserManager: BrowserManager
     private lateinit var deviceFeaturesManager: DeviceFeaturesManager
     private lateinit var trackingManager: TrackingManager
+    private lateinit var youtubeMediaSessionMonitor: YoutubeMediaSessionMonitor
 
+    @Volatile private var lastForegroundPackage: String = ""
     @Volatile private var wellbeing = Wellbeing()
     @Volatile private var studyConfig = StudyConfig()
 
+    private fun refreshYoutubeMediaMonitor() {
+        metadataHandler.post {
+            if (destroyed || !::youtubeMediaSessionMonitor.isInitialized) return@post
+            youtubeMediaSessionMonitor.update(studyConfig, studyYoutubePackages.toSet())
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        activeInstanceRef = java.lang.ref.WeakReference(this)
         trackingManager = TrackingManager(context = this)
         deviceFeaturesManager = DeviceFeaturesManager(
             context = this,
@@ -149,6 +171,34 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         shortsPlatformManager = ShortsPlatformManager(
             context = this,
             blockedContentGoBack = { goBackWithToast() }
+        )
+        youtubeMediaSessionMonitor = YoutubeMediaSessionMonitor(
+            context = this,
+            onBlockedPlayback = { channelLabel, pkg ->
+                metadataHandler.post {
+                    if (destroyed) return@post
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastBlockElapsed < 700L) return@post
+                    lastBlockElapsed = now
+                    val msg = if (studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST) {
+                        "Blocked '$channelLabel' — YouTube blocked channel."
+                    } else {
+                        "Blocked '$channelLabel' — not on YouTube Study allowlist."
+                    }
+                    // Only navigate back if YouTube is foreground; if outside YouTube (e.g. PiP mini-player),
+                    // stop playback and dismiss the floating PiP window too.
+                    if (lastForegroundPackage == pkg) {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    } else {
+                        handleYoutubePipIfNeeded(forceRestricted = true)
+                    }
+                    Toast.makeText(
+                        this@MindfulAccessibilityService,
+                        msg,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         )
         studyContentManager = StudyContentManager(
             context = this,
@@ -161,13 +211,19 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                         metadataHandler.postDelayed(metadataRetry, 500L)
                     }
                 }
-            }
+            },
+            mediaSessionIdentityProvider = {
+                if (::youtubeMediaSessionMonitor.isInitialized) youtubeMediaSessionMonitor.lastActiveIdentity
+                else null
+            },
+            isPackageForeground = { pkg -> lastForegroundPackage == pkg },
         )
         browserManager = BrowserManager(
             context = this,
             shortsPlatformManager = shortsPlatformManager,
             studyContentManager = studyContentManager,
-            blockedContentGoBack = { action, msg -> goBackWithToast(action, msg) }
+            blockedContentGoBack = { action, msg -> goBackWithToast(action, msg) },
+            isPackageForeground = { pkg -> lastForegroundPackage == pkg },
         )
         floatingToolsManager = FocusFloatingToolsManager(context = this)
 
@@ -247,6 +303,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             val isStateOrWindows = event.eventType == TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == TYPE_WINDOWS_CHANGED
             val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
+            if (event.eventType == TYPE_WINDOW_STATE_CHANGED &&
+                eventPackageName != com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE
+            ) {
+                lastForegroundPackage = eventPackageName
+            }
             if (isStateOrWindows) {
                 if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, event.source)) {
                     return
@@ -257,6 +318,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
                     return
                 }
+                handleYoutubePipIfNeeded()
             }
             // Only Reddit needs the original node. Other study checks use a fresh root.
             val eventSource = if (eventPackageName == REDDIT_PACKAGE) event.source else null
@@ -336,6 +398,176 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             }
         }
         return true
+    }
+
+    /**
+     * Blocks YouTube's outside-app floating mini-player (Picture-in-Picture):
+     * - Default ON (`youtubeBlockPipOutsideApp`) whenever YouTube Study Mode, Focus, or Offline Mode is active.
+     * - ALWAYS blocks restricted-channel mini-players whenever YouTube Study Mode is enabled,
+     *   even if the general PiP blocker toggle is turned off.
+     */
+    private fun handleYoutubePipIfNeeded(
+        isRetry: Boolean = false,
+        forceRestricted: Boolean = false,
+    ) {
+        if (destroyed) return
+        val cfg = studyConfig
+        val offlineActive = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L
+        val blockAllPip = cfg.youtubeBlockPipOutsideApp &&
+            (cfg.youtubeStudyEnabled || isFocusWorkPhaseActive || offlineActive)
+        val restrictedActive = forceRestricted || (
+            cfg.youtubeStudyEnabled &&
+                ::youtubeMediaSessionMonitor.isInitialized &&
+                youtubeMediaSessionMonitor.isCurrentSessionBlocked(cfg)
+            )
+        if (!blockAllPip && !restrictedActive) return
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!isRetry && now - lastPipBlockElapsed < 400L) return
+
+        val ytPkgs = studyYoutubePackages.ifEmpty { setOf(YOUTUBE_PACKAGE) }
+        val pipRoot = findOutsideYoutubePipRoot(ytPkgs) ?: return
+
+        lastPipBlockElapsed = now
+        if (::youtubeMediaSessionMonitor.isInitialized) {
+            youtubeMediaSessionMonitor.stopActiveYoutubePlayback(ytPkgs)
+        }
+        val dismissed = tryDismissPipWindow(pipRoot)
+        if (!dismissed && !isRetry) {
+            // Android PiP hides close controls until tapped once; tap once and retry clicking close.
+            runCatching { pipRoot.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+            metadataHandler.removeCallbacks(pipRetryRunnable)
+            metadataHandler.postDelayed(pipRetryRunnable, 350L)
+        }
+        if (now - lastPipToastElapsed > 3_000L) {
+            lastPipToastElapsed = now
+            val msg = if (restrictedActive) {
+                "Restricted YouTube channel mini-player blocked."
+            } else {
+                "YouTube floating mini-player (PiP) blocked."
+            }
+            metadataHandler.post {
+                if (!destroyed) {
+                    Toast.makeText(this@MindfulAccessibilityService, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun findOutsideYoutubePipRoot(ytPkgs: Set<String>): AccessibilityNodeInfo? {
+        return runCatching {
+            val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            val realW: Int
+            val realH: Int
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                realW = bounds.width()
+                realH = bounds.height()
+            } else {
+                val dm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                realW = dm.widthPixels
+                realH = dm.heightPixels
+            }
+            if (realW <= 0 || realH <= 0) return null
+            val fullLong = maxOf(realW, realH)
+            val fullShort = minOf(realW, realH)
+            val rect = android.graphics.Rect()
+            val allWindows = this.windows ?: return null
+
+            var pipRoot: AccessibilityNodeInfo? = null
+            var pipFlagConfirmed = false
+            var otherAppLargeVisible = false
+
+            for (win in allWindows) {
+                if (win.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                val root = win.root ?: continue
+                val pkg = root.packageName?.toString() ?: continue
+                win.getBoundsInScreen(rect)
+                val w = rect.width()
+                val h = rect.height()
+                if (pkg in ytPkgs) {
+                    val isApiPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                        win.isInPictureInPictureMode
+                    val isSmallFloating = w in 120..(fullLong * 0.72f).toInt() &&
+                        h in 80..(fullShort * 0.72f).toInt()
+                    if (isApiPip || isSmallFloating) {
+                        pipRoot = root
+                        pipFlagConfirmed = isApiPip
+                    }
+                } else if (pkg != com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE &&
+                    maxOf(w, h) > fullLong * 0.65f
+                ) {
+                    otherAppLargeVisible = true
+                }
+            }
+            if (pipRoot == null) return null
+            val activeRootPkg = rootInActiveWindow?.packageName?.toString()
+            val outsideYoutube = pipFlagConfirmed ||
+                otherAppLargeVisible ||
+                (activeRootPkg != null && activeRootPkg !in ytPkgs) ||
+                lastForegroundPackage !in ytPkgs
+            if (outsideYoutube) pipRoot else null
+        }.getOrNull()
+    }
+
+    private fun tryDismissPipWindow(pipRoot: AccessibilityNodeInfo): Boolean {
+        if (clickPipCloseNode(pipRoot)) return true
+        return runCatching {
+            val allWindows = this.windows ?: return false
+            for (win in allWindows) {
+                val root = win.root ?: continue
+                val pkg = root.packageName?.toString() ?: continue
+                if (pkg != com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE) continue
+                val title = win.title?.toString()?.lowercase().orEmpty()
+                val desc = root.contentDescription?.toString()?.lowercase().orEmpty()
+                val looksLikePipMenu = title.contains("picture-in-picture") ||
+                    title.contains("pip") ||
+                    desc.contains("picture-in-picture")
+                if (looksLikePipMenu && clickPipCloseNode(root)) return true
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    private fun clickPipCloseNode(root: AccessibilityNodeInfo): Boolean {
+        return runCatching {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 80) {
+                val cur = queue.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser) continue
+                val desc = cur.contentDescription?.toString()?.lowercase().orEmpty()
+                val id = cur.viewIdResourceName?.lowercase().orEmpty()
+                val isCloseControl = desc.contains("close") ||
+                    desc.contains("dismiss") ||
+                    desc.contains("exit picture") ||
+                    desc.contains("exit pip") ||
+                    id.contains("dismiss") ||
+                    id.contains("pip_close") ||
+                    id.endsWith(":id/close") ||
+                    id.endsWith(":id/close_button")
+                if (isCloseControl) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@runCatching true
+                    }
+                    val parent = cur.parent
+                    if (parent != null && parent.isClickable &&
+                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ) {
+                        return@runCatching true
+                    }
+                }
+                val count = cur.childCount.coerceAtMost(16)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            false
+        }.getOrDefault(false)
     }
 
     private fun enqueueEvent(
@@ -854,6 +1086,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                 .getHomeLauncherPackages(pm, packageName)
             cachedPomodoroState = com.mindful.android.models.PomodoroState
                 .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+            refreshYoutubeMediaMonitor()
 
             Log.d(
                 TAG, "refreshServiceConfig: Accessibility service config updated successfully: " +
@@ -899,6 +1132,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     override fun onDestroy() {
         try {
             destroyed = true
+            if (activeInstanceRef?.get() === this) activeInstanceRef = null
+            if (::youtubeMediaSessionMonitor.isInitialized) youtubeMediaSessionMonitor.dispose()
             removeBottomTouchShield()
             if (::floatingToolsManager.isInitialized) floatingToolsManager.dispose()
             metadataHandler.removeCallbacksAndMessages(null)

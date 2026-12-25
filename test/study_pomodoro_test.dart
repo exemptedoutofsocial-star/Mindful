@@ -323,4 +323,55 @@ void main() {
     expect(oldDecoded.dailySubjectMinutes, isEmpty);
     expect(oldDecoded.focusedMinutesInMonth(2026, 12), 0);
   });
+
+  test('youtube filterMode, blocklist, saved channel entries, and avatar sanitization round-trip', () {
+    const cfg = StudyConfig(
+      youtubeStudyEnabled: true,
+      youtubeFilterMode: StudyConfig.youtubeModeBlocklist,
+      allowedYoutubeChannelIds: ['UCiGyWN6DEbnj2alu7iapuKQ'],
+      blockedYoutubeChannelIds: ['UCX6OQ3DkcsbYNE6H8uQQuVA'],
+      blockedYoutubeHandles: ['@mrbeast'],
+      blockedYoutubeChannelNames: ['mrbeast'],
+      youtubeSavedChannels: [
+        YoutubeChannelEntry(
+          channelId: 'UCX6OQ3DkcsbYNE6H8uQQuVA',
+          handle: '@mrbeast',
+          name: 'MrBeast',
+          subscriberText: '300M subscribers',
+          avatarUrl: 'https://yt3.ggpht.com/avatar.jpg',
+          verified: true,
+          listType: 'block',
+        ),
+        YoutubeChannelEntry(
+          channelId: 'UCiGyWN6DEbnj2alu7iapuKQ',
+          handle: '@physicswallah',
+          name: 'Physics Wallah',
+          avatarUrl: 'http://insecure.example/pic.jpg',
+          listType: 'allow',
+        ),
+      ],
+    );
+    final decoded = StudyConfig.fromJsonString(jsonEncode(cfg.toJson()));
+    expect(decoded.youtubeFilterMode, StudyConfig.youtubeModeBlocklist);
+    expect(decoded.blockedYoutubeChannelIds, ['UCX6OQ3DkcsbYNE6H8uQQuVA']);
+    expect(decoded.blockedYoutubeHandles, ['@mrbeast']);
+    expect(decoded.blockedYoutubeChannelNames, ['mrbeast']);
+    expect(decoded.youtubeSavedChannels.length, 2);
+    expect(decoded.youtubeSavedChannels.first.verified, isTrue);
+    expect(decoded.youtubeSavedChannels.first.avatarUrl, 'https://yt3.ggpht.com/avatar.jpg');
+    expect(decoded.youtubeSavedChannels.last.avatarUrl, isEmpty);
+    expect(decoded.youtubeSavedChannels.last.identityKey, 'id:UCiGyWN6DEbnj2alu7iapuKQ');
+
+    // Legacy JSON defaults cleanly to allowlist with empty blocklists & PiP block ON
+    final legacy = StudyConfig.fromJsonString('{"youtubeStudyEnabled":true}');
+    expect(legacy.youtubeFilterMode, StudyConfig.youtubeModeAllowlist);
+    expect(legacy.blockedYoutubeChannelIds, isEmpty);
+    expect(legacy.youtubeSavedChannels, isEmpty);
+    expect(legacy.youtubeBlockPipOutsideApp, isTrue);
+
+    final pipOff = StudyConfig.fromJsonString(
+      jsonEncode(legacy.copyWith(youtubeBlockPipOutsideApp: false).toJson()),
+    );
+    expect(pipOff.youtubeBlockPipOutsideApp, isFalse);
+  });
 }
