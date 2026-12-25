@@ -49,6 +49,25 @@ object AppConstants {
         "com.oneplus.security",
     )
 
+    // Standalone uninstall dialog / package installer packages (stock, Google, Xiaomi HyperOS, Samsung)
+    val INSTALLER_PACKAGES: Set<String> = setOf(
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.miui.packageinstaller",
+        "com.miui.global.packageinstaller",
+        "com.samsung.android.packageinstaller",
+    )
+
+    // Runtime permission manager packages (stock, Google, Xiaomi HyperOS/MIUI)
+    val PERMISSION_CONTROLLER_PACKAGES: Set<String> = setOf(
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.lbe.security.miui",
+    )
+
+    val TAMPER_PROTECTED_PACKAGES: Set<String> =
+        SETTINGS_PACKAGES + INSTALLER_PACKAGES + PERMISSION_CONTROLLER_PACKAGES
+
     // Platforms package names
     const val SYSTEM_SETTINGS_PACKAGE: String = "com.android.settings"
     const val INSTAGRAM_PACKAGE: String = "com.instagram.android"

@@ -33,6 +33,7 @@ import com.mindful.android.AppConstants.INSTAGRAM_BASEL_PACKAGE
 import com.mindful.android.AppConstants.INSTAGRAM_PACKAGE
 import com.mindful.android.AppConstants.REDDIT_PACKAGE
 import com.mindful.android.AppConstants.SETTINGS_PACKAGES
+import com.mindful.android.AppConstants.TAMPER_PROTECTED_PACKAGES
 import com.mindful.android.AppConstants.SNAPCHAT_PACKAGE
 import com.mindful.android.AppConstants.YOUTUBE_PACKAGE
 import com.mindful.android.R
@@ -234,7 +235,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         trackingManager = TrackingManager(context = this)
         deviceFeaturesManager = DeviceFeaturesManager(
             context = this,
-            blockedContentGoBack = { goBackWithToast() }
+            blockedContentGoBack = { msg -> goBackWithToast(customMessage = msg) }
         )
         shortsPlatformManager = ShortsPlatformManager(
             context = this,
@@ -349,7 +350,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             if (destroyed || executorService.isShutdown) return
             val eventPackageName = event.packageName?.toString() ?: return
             if (event.eventType == TYPE_WINDOW_CONTENT_CHANGED || event.eventType == TYPE_VIEW_FOCUSED) {
-                val relevant = eventPackageName in SETTINGS_PACKAGES ||
+                val relevant = eventPackageName in TAMPER_PROTECTED_PACKAGES ||
                     (studyConfig.youtubeStudyEnabled && eventPackageName in studyYoutubePackages) ||
                     (studyConfig.instagramDirectOnlyEnabled && eventPackageName in studyInstagramPackages) ||
                     (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive && eventPackageName in browserPackages)
@@ -665,9 +666,10 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                         return@submit
                     }
 
-                    // CRITICAL FIX: Always run tamper & time-changer protection for SETTINGS_PACKAGES
-                    // whenever Admin, Invincible Mode, Offline Learning, Anki Lock, or Focus is active!
-                    if (eventPackageName in SETTINGS_PACKAGES) {
+                    // CRITICAL FIX: Always run tamper, permissions, uninstall & time-changer protection
+                    // for Settings, Package Installers, and Permission Controllers whenever Admin,
+                    // Invincible Mode, Offline Learning, Anki Lock, or Focus is active!
+                    if (eventPackageName in TAMPER_PROTECTED_PACKAGES) {
                         deviceFeaturesManager.blockFeatures(
                             packageName = eventPackageName,
                             node = node,
@@ -1076,9 +1078,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             studyYoutubePackages.clear()
             val pm = packageManager
 
-            // Check admin and add ALL OEM settings packages for tamper protection
-            if (PermissionsHelper.getAndAskAdminPermission(this, false)) {
-                devicePlatformPackages.addAll(SETTINGS_PACKAGES)
+            // Check admin or Invincible Mode and add ALL Settings, Installer & Permission packages
+            if (PermissionsHelper.getAndAskAdminPermission(this, false) ||
+                SharedPrefsHelper.isInvincibleModeOn(this)
+            ) {
+                devicePlatformPackages.addAll(TAMPER_PROTECTED_PACKAGES)
             }
 
             // Fetch installed browser packages

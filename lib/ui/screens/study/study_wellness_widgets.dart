@@ -10,83 +10,390 @@ import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/ui/common/rounded_container.dart';
 import 'package:mindful/ui/common/styled_text.dart';
 
-/// Top summary card showing Level/XP, compassionate Streak with weekly grace days,
-/// adjustable Daily Goal, and a healthy "Done for today" boundary toggle.
+/// Top hero summary card featuring an engaging Streak flame medallion with milestone ring,
+/// 7-day rolling activity strip, visual Rest Shields (weekly grace days), Level/XP bar,
+/// adjustable Daily Goal, and a gentle "Done for today" boundary toggle.
 class StudyProgressBannerCard extends ConsumerWidget {
   const StudyProgressBannerCard({super.key});
+
+  static const List<({int days, String title})> _milestones = [
+    (days: 1, title: 'First Spark'),
+    (days: 3, title: '3-Day Spark'),
+    (days: 7, title: 'Week Flame'),
+    (days: 14, title: 'Fortress'),
+    (days: 30, title: 'Legend'),
+    (days: 60, title: 'Master'),
+    (days: 100, title: 'Mythic'),
+  ];
+
+  static const List<String> _weekdayLetters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final progress = ref.watch(studyProgressProvider);
     final notifier = ref.read(studyProgressProvider.notifier);
     final theme = Theme.of(context);
-    final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+    final cs = theme.colorScheme;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final todayKey = StudyProgress.dateKeyOf(today);
     final doneToday = progress.countForDate(todayKey);
+    final todayMins = progress.focusedMinutesOn(todayKey);
     final goalRatio = (doneToday / progress.dailyTodoGoal).clamp(0.0, 1.0);
     final isDoneForToday = progress.doneForTodayDateKey == todayKey;
 
-    return RoundedContainer(
+    final streak = progress.streakCurrent;
+    final activeToday = doneToday > 0 || todayMins > 0 || isDoneForToday;
+
+    // Next streak milestone progress
+    final nextMilestone = _milestones.firstWhere(
+      (m) => streak < m.days,
+      orElse: () => _milestones.last,
+    );
+    final prevMilestoneDays = _milestones
+        .lastWhere((m) => m.days <= streak, orElse: () => (days: 0, title: ''))
+        .days;
+    final milestoneSpan = (nextMilestone.days - prevMilestoneDays).clamp(1, 100);
+    final milestoneProgress = streak >= _milestones.last.days
+        ? 1.0
+        : ((streak - prevMilestoneDays) / milestoneSpan).clamp(0.0, 1.0);
+
+    final flameActive = streak > 0 || activeToday;
+    final flameColor = flameActive ? const Color(0xFFFF7A18) : cs.primary;
+    final tagline = switch (streak) {
+      0 => activeToday
+          ? "First spark lit today! Finish a task to lock in Day 1."
+          : "Light today's flame — 1 tiny task or focus block!",
+      1 => "Day 1 locked in! Momentum starts small.",
+      2 => "Two days warm — keep the spark glowing.",
+      3 => "3-Day Spark unlocked! You're building rhythm.",
+      _ when streak < 7 => "$streak days strong — ${7 - streak} to Week Flame!",
+      _ when streak < 14 => "Week Flame burning! Keep it gentle & steady.",
+      _ when streak < 30 => "Unstoppable calm — $streak days rolling!",
+      _ => "Legendary consistency — $streak days!",
+    };
+
+    // Rolling Mon..Sun strip for the current week
+    final monday = today.subtract(Duration(days: today.weekday - 1));
+    final weekDays = List.generate(7, (i) {
+      final date = monday.add(Duration(days: i));
+      final key = StudyProgress.dateKeyOf(date);
+      final done = progress.countForDate(key) > 0 ||
+          progress.focusedMinutesOn(key) > 0 ||
+          progress.doneForTodayDateKey == key;
+      return (
+        letter: _weekdayLetters[i],
+        done: done,
+        isToday: key == todayKey,
+        isFuture: date.isAfter(today),
+      );
+    });
+    final weekActiveCount = weekDays.where((d) => d.done).length;
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            cs.primaryContainer.withAlpha(theme.brightness == Brightness.dark ? 150 : 210),
+            cs.secondaryContainer.withAlpha(theme.brightness == Brightness.dark ? 115 : 175),
+          ],
+        ),
+        border: Border.all(
+          color: (flameActive ? flameColor : cs.primary).withAlpha(65),
+          width: 1,
+        ),
+      ),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Top hero row: Streak flame medallion + Level/XP emblem
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              // Circular milestone ring with flame inside
+              SizedBox(
+                width: 68,
+                height: 68,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox(
+                      width: 68,
+                      height: 68,
+                      child: CircularProgressIndicator(
+                        value: milestoneProgress == 0 ? 0.08 : milestoneProgress,
+                        strokeWidth: 5.5,
+                        strokeCap: StrokeCap.round,
+                        color: flameColor,
+                        backgroundColor: cs.surface.withAlpha(110),
+                      ),
+                    ),
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: flameActive
+                            ? flameColor.withAlpha(38)
+                            : cs.surface.withAlpha(135),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            FluentIcons.fire_20_filled,
+                            size: 20,
+                            color: flameColor,
+                          ),
+                          Text(
+                            "$streak",
+                            style: TextStyle(
+                              fontSize: 15,
+                              height: 1.0,
+                              fontWeight: FontWeight.w800,
+                              color: cs.onSurface,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    StyledText(
-                      "Level ${progress.level}  •  ${progress.xpTotal} XP",
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
+                    Row(
+                      children: [
+                        StyledText(
+                          streak == 1 ? "1 DAY STREAK" : "$streak DAYS STREAK",
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: cs.surface.withAlpha(140),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: StyledText(
+                            "Best ${progress.streakLongest}d",
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     StyledText(
-                      "${100 - progress.xpIntoLevel} XP to Level ${progress.level + 1} (never loses XP)",
-                      fontSize: 11,
+                      tagline,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      maxLines: 2,
+                    ),
+                    const SizedBox(height: 4),
+                    StyledText(
+                      streak >= _milestones.last.days
+                          ? "All streak badges unlocked!"
+                          : "Next badge: ${nextMilestone.title} (${nextMilestone.days - streak}d left)",
+                      fontSize: 10.5,
                       isSubtitle: true,
                     ),
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
+              // Level pill badge
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.primaryContainer,
+                  color: cs.surface.withAlpha(155),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Row(
+                child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(FluentIcons.sparkle_20_filled, size: 14),
-                    const SizedBox(width: 4),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          FluentIcons.sparkle_20_filled,
+                          size: 13,
+                          color: cs.primary,
+                        ),
+                        const SizedBox(width: 3),
+                        StyledText(
+                          "LVL ${progress.level}",
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 1),
                     StyledText(
-                      "${progress.streakCurrent}d streak",
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
+                      "${progress.xpTotal} XP",
+                      fontSize: 10,
+                      isSubtitle: true,
                     ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
+          // 7-day rolling week strip (Mon..Sun)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              color: cs.surface.withAlpha(theme.brightness == Brightness.dark ? 95 : 155),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: StyledText(
+                        "This Week",
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    // Rest shields indicator (compassionate weekly grace days)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ...List.generate(2, (i) {
+                          final active = i < progress.streakGraceDaysLeft;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 2),
+                            child: Icon(
+                              active
+                                  ? FluentIcons.shield_keyhole_20_filled
+                                  : FluentIcons.shield_keyhole_20_regular,
+                              size: 14,
+                              color: active ? Colors.teal : cs.outline,
+                            ),
+                          );
+                        }),
+                        const SizedBox(width: 3),
+                        StyledText(
+                          "${progress.streakGraceDaysLeft} rest ${progress.streakGraceDaysLeft == 1 ? 'shield' : 'shields'}",
+                          fontSize: 10,
+                          isSubtitle: true,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 8),
+                    StyledText(
+                      "$weekActiveCount/7",
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: weekDays.map((day) {
+                    final bg = day.done
+                        ? flameColor
+                        : day.isToday
+                            ? cs.primary.withAlpha(32)
+                            : cs.surfaceContainerHighest.withAlpha(day.isFuture ? 70 : 140);
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: bg,
+                            shape: BoxShape.circle,
+                            border: day.isToday && !day.done
+                                ? Border.all(color: cs.primary, width: 1.8)
+                                : null,
+                          ),
+                          child: Center(
+                            child: day.done
+                                ? const Icon(
+                                    FluentIcons.fire_16_filled,
+                                    size: 15,
+                                    color: Colors.white,
+                                  )
+                                : Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: day.isToday
+                                          ? cs.primary
+                                          : cs.outline.withAlpha(day.isFuture ? 70 : 120),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          day.letter,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight:
+                                day.isToday ? FontWeight.w800 : FontWeight.w500,
+                            color: day.isToday
+                                ? cs.primary
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          // XP bar
+          Row(
+            children: [
+              StyledText(
+                "XP Progress",
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+              const Spacer(),
+              StyledText(
+                "${progress.xpIntoLevel}/100 XP to LVL ${progress.level + 1}",
+                fontSize: 10.5,
+                isSubtitle: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: LinearProgressIndicator(
               value: progress.xpIntoLevel / 100.0,
               minHeight: 7,
+              backgroundColor: cs.surface.withAlpha(110),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          // Daily goal row + stepper
           Row(
             children: [
               Expanded(
                 child: StyledText(
-                  "Daily goal: $doneToday/${progress.dailyTodoGoal} tasks • Best: ${progress.streakLongest}d • ${progress.streakGraceDaysLeft} rest ${progress.streakGraceDaysLeft == 1 ? 'day' : 'days'} left this week",
-                  fontSize: 12,
-                  isSubtitle: true,
+                  "Daily goal: $doneToday/${progress.dailyTodoGoal} tasks • ${StudyProgress.formatMinutes(todayMins)} focused today",
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
               IconButton(
@@ -107,17 +414,17 @@ class StudyProgressBannerCard extends ConsumerWidget {
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: LinearProgressIndicator(
               value: goalRatio,
               minHeight: 6,
-              color: isDoneForToday ? Colors.teal : theme.colorScheme.secondary,
-              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+              color: isDoneForToday ? Colors.teal : cs.secondary,
+              backgroundColor: cs.surface.withAlpha(110),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Align(
             alignment: Alignment.centerRight,
             child: isDoneForToday
@@ -126,7 +433,7 @@ class StudyProgressBannerCard extends ConsumerWidget {
                     label: const Text("Done for today — rest earned"),
                     onPressed: () => notifier.markDoneForToday(),
                   )
-                : OutlinedButton.icon(
+                : FilledButton.tonalIcon(
                     icon: const Icon(FluentIcons.checkmark_circle_20_regular, size: 16),
                     label: const Text("Mark done for today (+10 XP)"),
                     onPressed: () async {

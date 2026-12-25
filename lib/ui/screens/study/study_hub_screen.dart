@@ -157,114 +157,270 @@ class _PomodoroTab extends ConsumerWidget {
           ).sliver,
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: RoundedContainer(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              children: [
-                StyledText(
-                  switch (pomo.phase) {
-                    PomodoroPhase.idle => "Ready to focus",
-                    PomodoroPhase.work =>
-                      "Work • Round ${pomo.currentRound}/${pomo.totalRounds}",
-                    PomodoroPhase.breakTime =>
-                      "Break • Round ${pomo.currentRound}/${pomo.totalRounds}",
-                    PomodoroPhase.completed => "All rounds completed!",
-                  },
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+          child: Builder(
+            builder: (context) {
+              final theme = Theme.of(context);
+              final cs = theme.colorScheme;
+              final totalPhaseSecs = pomo.phase == PomodoroPhase.breakTime
+                  ? pomo.breakMinutes * 60
+                  : pomo.workMinutes * 60;
+              final ringProgress = isRunning && totalPhaseSecs > 0
+                  ? (1.0 - (pomo.remainingSeconds / totalPhaseSecs)).clamp(0.0, 1.0)
+                  : pomo.phase == PomodoroPhase.completed
+                      ? 1.0
+                      : 0.0;
+              final accentColor = switch (pomo.phase) {
+                PomodoroPhase.breakTime => Colors.teal,
+                PomodoroPhase.completed => Colors.green,
+                _ => cs.primary,
+              };
+              final phaseBadge = switch (pomo.phase) {
+                PomodoroPhase.idle => "READY TO FOCUS",
+                PomodoroPhase.work => "DEEP WORK",
+                PomodoroPhase.breakTime => "RECHARGE BREAK",
+                PomodoroPhase.completed => "SESSION COMPLETE",
+              };
+
+              return Container(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      cs.primaryContainer.withAlpha(
+                        theme.brightness == Brightness.dark ? 115 : 170,
+                      ),
+                      cs.surfaceContainerHigh.withAlpha(220),
+                    ],
+                  ),
+                  border: Border.all(color: accentColor.withAlpha(60)),
                 ),
-                const SizedBox(height: 12),
-                StyledText(
-                  isRunning
-                      ? _fmtSec(pomo.remainingSeconds)
-                      : _fmtSec(pomo.workMinutes * 60),
-                  fontSize: 48,
-                  fontWeight: FontWeight.bold,
-                ),
-                const SizedBox(height: 8),
-                StyledText(
-                  "Work time logged: ${pomo.totalWorkSecondsLogged ~/ 60} min (breaks excluded)",
-                  fontSize: 12,
-                  isSubtitle: true,
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 12,
+                child: Column(
                   children: [
-                    if (!isRunning)
-                      FilledButton.icon(
-                        icon: const Icon(FluentIcons.play_20_filled),
-                        label: const Text("Start"),
-                        onPressed: () async {
-                          final offlineStatus = await MethodChannelService.instance
-                              .getOfflineLearningStatus();
-                          if (!context.mounted) return;
-                          if (offlineStatus['isActive'] == true) {
-                            context.showSnackAlert(
-                              "Offline Learning mode is already active. Release it before starting Pomodoro.",
-                            );
-                            return;
-                          }
-                          final focus = ref.read(focusModeProvider.notifier);
-                          await focus.ready;
-                          if (!context.mounted) return;
-                          final focusState = ref.read(focusModeProvider);
-                          if (focusState.activeSession.value != null) {
-                            context.showSnackAlert("Finish the existing Focus session before starting Pomodoro.");
-                            return;
-                          }
-                          final chosenSubject = await showSubjectPickerSheet(
-                            context,
-                            ref,
-                            modeLabel: 'Pomodoro',
+                    // Phase pill badge
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: accentColor.withAlpha(32),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            pomo.phase == PomodoroPhase.breakTime
+                                ? FluentIcons.weather_moon_20_filled
+                                : pomo.phase == PomodoroPhase.completed
+                                    ? FluentIcons.checkmark_circle_20_filled
+                                    : FluentIcons.target_20_filled,
+                            size: 14,
+                            color: accentColor,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            phaseBadge,
+                            style: TextStyle(
+                              fontSize: 11,
+                              letterSpacing: 0.7,
+                              fontWeight: FontWeight.w800,
+                              color: accentColor,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    // Circular countdown ring
+                    SizedBox(
+                      width: 176,
+                      height: 176,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox(
+                            width: 176,
+                            height: 176,
+                            child: CircularProgressIndicator(
+                              value: isRunning ? ringProgress : 1.0,
+                              strokeWidth: 9,
+                              strokeCap: StrokeCap.round,
+                              color: isRunning
+                                  ? accentColor
+                                  : accentColor.withAlpha(90),
+                              backgroundColor: cs.surface.withAlpha(110),
+                            ),
+                          ),
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              StyledText(
+                                isRunning
+                                    ? _fmtSec(pomo.remainingSeconds)
+                                    : _fmtSec(pomo.workMinutes * 60),
+                                fontSize: 42,
+                                fontWeight: FontWeight.w800,
+                              ),
+                              const SizedBox(height: 2),
+                              StyledText(
+                                isRunning
+                                    ? "Round ${pomo.currentRound} of ${pomo.totalRounds}"
+                                    : "${pomo.totalRounds} × ${pomo.workMinutes}m • ${pomo.breakMinutes}m break",
+                                fontSize: 11,
+                                isSubtitle: true,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    // Round indicator dots
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: List.generate(pomo.totalRounds.clamp(1, 12), (idx) {
+                        final roundNum = idx + 1;
+                        final done = pomo.phase == PomodoroPhase.completed ||
+                            roundNum < pomo.currentRound ||
+                            (roundNum == pomo.currentRound &&
+                                pomo.phase == PomodoroPhase.breakTime);
+                        final active = isRunning &&
+                            roundNum == pomo.currentRound &&
+                            pomo.phase == PomodoroPhase.work;
+                        return Container(
+                          width: active ? 20 : 8,
+                          height: 8,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: done
+                                ? accentColor
+                                : active
+                                    ? accentColor.withAlpha(170)
+                                    : cs.outline.withAlpha(80),
+                          ),
+                        );
+                      }),
+                    ),
+                    if (!isRunning) ...[
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        alignment: WrapAlignment.center,
+                        children: [15, 25, 45, 60].map((mins) {
+                          final selected = pomo.workMinutes == mins;
+                          return ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              "${mins}m",
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: selected,
+                            onSelected: (_) => notifier.configure(workMinutes: mins),
                           );
-                          if (chosenSubject == null || !context.mounted) return;
-                          if (!await notifier.start(focus: focus) || !context.mounted) return;
-                          if (focusState.focusProfile.distractingApps.isEmpty && context.mounted) {
-                            context.showSnackAlert(
-                              "Pomodoro started. Select distracting apps below to block them during work rounds.",
-                            );
-                          }
-                        },
+                        }).toList(),
                       ),
-                    if (isRunning)
-                      OutlinedButton.icon(
-                        icon: const Icon(FluentIcons.stop_20_filled),
-                        label: const Text("Stop"),
-                        onPressed: () async {
-                          if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) {
-                            return;
-                          }
-                          final completedWorkSeconds = pomo
-                              .reconcileAt(DateTime.now().millisecondsSinceEpoch)
-                              .completedCycleWorkSeconds;
-                          if (!await notifier.stop() || !context.mounted) {
-                            if (context.mounted) {
-                              context.showSnackAlert(context.locale.invincible_mode_snack_alert);
-                            }
-                            return;
-                          }
-                          final active =
-                              ref.read(focusModeProvider).activeSession.value;
-                          if (active != null && pomo.matchesFocusSession(
-                            active.startDateTime.millisecondsSinceEpoch,
-                            active.durationSecs,
-                          )) {
-                            await ref
-                                .read(focusModeProvider.notifier)
-                                .giveUpOrFinishFocusSession(
-                                  isTheSessionSuccessful: false,
-                                  isFiniteSession: active.durationSecs > 0,
-                                  completedWorkSeconds: completedWorkSeconds,
+                    ],
+                    const SizedBox(height: 10),
+                    StyledText(
+                      "Work time logged: ${pomo.totalWorkSecondsLogged ~/ 60} min (breaks excluded)",
+                      fontSize: 11,
+                      isSubtitle: true,
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 12,
+                      children: [
+                        if (!isRunning)
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 28,
+                                vertical: 12,
+                              ),
+                            ),
+                            icon: const Icon(FluentIcons.play_20_filled),
+                            label: const Text("Start Focus"),
+                            onPressed: () async {
+                              final offlineStatus = await MethodChannelService.instance
+                                  .getOfflineLearningStatus();
+                              if (!context.mounted) return;
+                              if (offlineStatus['isActive'] == true) {
+                                context.showSnackAlert(
+                                  "Offline Learning mode is already active. Release it before starting Pomodoro.",
                                 );
-                            await ref.read(studyProgressProvider.notifier).load();
-                          }
-                        },
-                      ),
+                                return;
+                              }
+                              final focus = ref.read(focusModeProvider.notifier);
+                              await focus.ready;
+                              if (!context.mounted) return;
+                              final focusState = ref.read(focusModeProvider);
+                              if (focusState.activeSession.value != null) {
+                                context.showSnackAlert("Finish the existing Focus session before starting Pomodoro.");
+                                return;
+                              }
+                              final chosenSubject = await showSubjectPickerSheet(
+                                context,
+                                ref,
+                                modeLabel: 'Pomodoro',
+                              );
+                              if (chosenSubject == null || !context.mounted) return;
+                              if (!await notifier.start(focus: focus) || !context.mounted) return;
+                              if (focusState.focusProfile.distractingApps.isEmpty && context.mounted) {
+                                context.showSnackAlert(
+                                  "Pomodoro started. Select distracting apps below to block them during work rounds.",
+                                );
+                              }
+                            },
+                          ),
+                        if (isRunning)
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                                vertical: 12,
+                              ),
+                            ),
+                            icon: const Icon(FluentIcons.stop_20_filled),
+                            label: const Text("Stop"),
+                            onPressed: () async {
+                              if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) {
+                                return;
+                              }
+                              final completedWorkSeconds = pomo
+                                  .reconcileAt(DateTime.now().millisecondsSinceEpoch)
+                                  .completedCycleWorkSeconds;
+                              if (!await notifier.stop() || !context.mounted) {
+                                if (context.mounted) {
+                                  context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+                                }
+                                return;
+                              }
+                              final active =
+                                  ref.read(focusModeProvider).activeSession.value;
+                              if (active != null && pomo.matchesFocusSession(
+                                active.startDateTime.millisecondsSinceEpoch,
+                                active.durationSecs,
+                              )) {
+                                await ref
+                                    .read(focusModeProvider.notifier)
+                                    .giveUpOrFinishFocusSession(
+                                      isTheSessionSuccessful: false,
+                                      isFiniteSession: active.durationSecs > 0,
+                                      completedWorkSeconds: completedWorkSeconds,
+                                    );
+                                await ref.read(studyProgressProvider.notifier).load();
+                              }
+                            },
+                          ),
+                      ],
+                    ),
                   ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
         ).sliver,
         const Padding(
@@ -591,71 +747,164 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
         ContentSectionHeader(title: "Offline Learning Lockout").sliver,
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
-          child: RoundedContainer(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                StyledText(
-                  _isActive
-                      ? "Lockout Active • ${(_remainingSec ~/ 60)}m ${(_remainingSec % 60)}s left"
-                      : "Timed blackout launcher with saved study-app dock",
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold,
+          child: Builder(
+            builder: (context) {
+              final theme = Theme.of(context);
+              final cs = theme.colorScheme;
+              final accent = _isActive ? Colors.teal : cs.primary;
+              return Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      (_isActive ? Colors.teal : cs.primaryContainer).withAlpha(
+                        theme.brightness == Brightness.dark ? 95 : 155,
+                      ),
+                      cs.surfaceContainerHigh.withAlpha(220),
+                    ],
+                  ),
+                  border: Border.all(color: accent.withAlpha(70)),
                 ),
-                const SizedBox(height: 12),
-                if (!_isActive) ...[
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      StyledText("Duration: $_durationMins min", fontSize: 14),
-                      Row(
-                        children: [
-                          IconButton(
-                            icon: const Icon(FluentIcons.subtract_20_regular),
-                            onPressed: _durationMins <= 10
-                                ? null
-                                : () => setState(() => _durationMins = (_durationMins - 10).clamp(10, 240).toInt()),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: accent.withAlpha(36),
                           ),
-                          IconButton(
-                            icon: const Icon(FluentIcons.add_20_regular),
-                            onPressed: _durationMins >= 240
-                                ? null
-                                : () => setState(() => _durationMins = (_durationMins + 10).clamp(10, 240).toInt()),
+                          child: Icon(
+                            _isActive
+                                ? FluentIcons.phone_lock_20_filled
+                                : FluentIcons.lock_closed_20_filled,
+                            color: accent,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: accent.withAlpha(32),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Text(
+                                  _isActive ? "LOCKED IN" : "FOCUS VAULT",
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    letterSpacing: 0.7,
+                                    fontWeight: FontWeight.w800,
+                                    color: accent,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              StyledText(
+                                _isActive
+                                    ? "${(_remainingSec ~/ 60)}m ${(_remainingSec % 60).toString().padLeft(2, '0')}s remaining"
+                                    : "Blackout launcher + saved study dock",
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    if (!_isActive) ...[
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [20, 45, 60, 90, 120].map((mins) {
+                          return ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              mins >= 60 && mins % 60 == 0
+                                  ? "${mins ~/ 60}h"
+                                  : "${mins}m",
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: _durationMins == mins,
+                            onSelected: (_) => setState(() => _durationMins = mins),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          StyledText("Duration: $_durationMins min", fontSize: 13.5, fontWeight: FontWeight.w600),
+                          Row(
+                            children: [
+                              IconButton(
+                                icon: const Icon(FluentIcons.subtract_20_regular),
+                                onPressed: _durationMins <= 10
+                                    ? null
+                                    : () => setState(() => _durationMins = (_durationMins - 10).clamp(10, 240).toInt()),
+                              ),
+                              IconButton(
+                                icon: const Icon(FluentIcons.add_20_regular),
+                                onPressed: _durationMins >= 240
+                                    ? null
+                                    : () => setState(() => _durationMins = (_durationMins + 10).clamp(10, 240).toInt()),
+                              ),
+                            ],
                           ),
                         ],
                       ),
+                      const SizedBox(height: 6),
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        icon: const Icon(FluentIcons.lock_closed_20_filled),
+                        label: const Text("Start Offline Lockout"),
+                        onPressed: _startLockout,
+                      ),
+                    ] else ...[
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        icon: const Icon(FluentIcons.phone_lock_20_filled),
+                        label: const Text("Open Blackout Launcher"),
+                        onPressed: () => MethodChannelService.instance
+                            .openBlackoutLauncher(mode: 'offline'),
+                      ),
+                      const SizedBox(height: 8),
+                      if (!_isDeviceOwner)
+                        OutlinedButton.icon(
+                          icon: const Icon(FluentIcons.pin_20_regular),
+                          label: const Text("Pin Screen (Disable Swipe-Up Recents)"),
+                          onPressed: () => MethodChannelService.instance
+                              .openBlackoutLauncher(mode: 'offline', requestPin: true),
+                        ),
+                      if (!_isDeviceOwner) const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        icon: const Icon(FluentIcons.warning_20_regular),
+                        label: const Text("Emergency Release"),
+                        onPressed: _emergencyRelease,
+                      ),
                     ],
-                  ),
-                  FilledButton.icon(
-                    icon: const Icon(FluentIcons.lock_closed_20_filled),
-                    label: const Text("Start Offline Lockout"),
-                    onPressed: _startLockout,
-                  ),
-                ] else ...[
-                  FilledButton.icon(
-                    icon: const Icon(FluentIcons.phone_lock_20_filled),
-                    label: const Text("Open Blackout Launcher"),
-                    onPressed: () => MethodChannelService.instance
-                        .openBlackoutLauncher(mode: 'offline'),
-                  ),
-                  const SizedBox(height: 8),
-                  if (!_isDeviceOwner)
-                    OutlinedButton.icon(
-                      icon: const Icon(FluentIcons.pin_20_regular),
-                      label: const Text("Pin Screen (Disable Swipe-Up Recents)"),
-                      onPressed: () => MethodChannelService.instance
-                          .openBlackoutLauncher(mode: 'offline', requestPin: true),
-                    ),
-                  if (!_isDeviceOwner) const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    icon: const Icon(FluentIcons.warning_20_regular),
-                    label: const Text("Emergency Release"),
-                    onPressed: _emergencyRelease,
-                  ),
-                ],
-              ],
-            ),
+                  ],
+                ),
+              );
+            },
           ),
         ).sliver,
         DefaultListTile(
