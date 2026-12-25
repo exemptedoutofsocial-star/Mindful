@@ -383,8 +383,8 @@ object YoutubeChannelEngine {
 
         val cacheKey = query.lowercase(Locale.ROOT)
         val now = System.currentTimeMillis()
-        searchCache[cacheKey]?.takeIf { now < it.expiresAtMs && it.value != null }?.let {
-            return it.value
+        searchCache[cacheKey]?.takeIf { now < it.expiresAtMs }?.value?.let {
+            return it
         }
 
         val results = mutableListOf<ChannelResult>()
