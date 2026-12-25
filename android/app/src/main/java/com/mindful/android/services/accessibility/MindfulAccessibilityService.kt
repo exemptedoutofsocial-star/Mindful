@@ -452,7 +452,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             )
             Toast.makeText(
                 this@MindfulAccessibilityService,
-                "Mandatory study schedule active: ${window.label}",
+                "Mandatory study window: ${window.label} — choose Online or Offline",
                 Toast.LENGTH_SHORT,
             ).show()
         }

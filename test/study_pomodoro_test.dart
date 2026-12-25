@@ -386,6 +386,7 @@ void main() {
       startTod: 17 * 60,
       endTod: 18 * 60 + 30,
       mode: StudyScheduleWindow.modeFocus,
+      usePomodoro: true,
       daysOfWeek: [1, 2, 3, 4, 5],
       isEnabled: true,
     );
@@ -416,7 +417,20 @@ void main() {
     expect(decoded.youtubeBlockComments, isFalse);
     expect(decoded.studySchedules.length, 2);
     expect(decoded.studySchedules.first.label, 'Maths Block');
+    expect(decoded.studySchedules.first.usePomodoro, isTrue);
     expect(decoded.studySchedules.last.mode, StudyScheduleWindow.modeOffline);
+    expect(decoded.studySchedules.last.usePomodoro, isFalse);
     expect(decoded.studySchedules.last.daysOfWeek, [1]);
+
+    // Pomodoro window fitting stays mathematically consistent with logging.
+    const basePomo = PomodoroState(workMinutes: 25, breakMinutes: 5, totalRounds: 4);
+    final fit90 = basePomo.fitForWindowMinutes(90);
+    expect(fit90.workMinutes, 25);
+    expect(fit90.totalRounds, 3);
+    expect(fit90.plannedDurationSeconds, 85 * 60);
+    final fitShort = basePomo.fitForWindowMinutes(15);
+    expect(fitShort.workMinutes, 15);
+    expect(fitShort.totalRounds, 1);
+    expect(fitShort.plannedDurationSeconds, 15 * 60);
   });
 }

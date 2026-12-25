@@ -90,11 +90,16 @@ class MindfulNotificationListenerService : NotificationListenerService() {
                 sbn.notification.flags and android.app.Notification.FLAG_GROUP_SUMMARY != 0
             if (packageName == this.packageName || !sbn.isClearable || isGroupSummary || sbn.isOngoing) return
 
-            // Dismiss notification if it is from distracting apps
+            // Dismiss notification if it is from batched apps OR blocked by active focus/offline notification blocking
             val isFromBatchedApp = settings.batchedApps.contains(packageName)
-            if (isFromBatchedApp) {
+            val blockedBySession = !isFromBatchedApp && shouldBlockDuringActiveSession(sbn)
+            if (isFromBatchedApp || blockedBySession) {
                 cancelNotification(sbn.key)
-                Log.d(TAG, "onNotificationPosted: Distracting notification dismissed")
+                Log.d(
+                    TAG,
+                    if (blockedBySession) "onNotificationPosted: Blocked during active study/focus session ($packageName)"
+                    else "onNotificationPosted: Distracting notification dismissed",
+                )
             }
 
             // Process only if keeping history or it is from batched app
@@ -200,6 +205,59 @@ class MindfulNotificationListenerService : NotificationListenerService() {
                 engine.updateTelemetry(identity, verdict)
             }
         }
+    }
+
+    private fun shouldBlockDuringActiveSession(sbn: StatusBarNotification): Boolean {
+        val pkg = sbn.packageName ?: return false
+        val category = sbn.notification.category
+        if (category == android.app.Notification.CATEGORY_CALL ||
+            category == android.app.Notification.CATEGORY_ALARM ||
+            category == android.app.Notification.CATEGORY_TRANSPORT ||
+            category == android.app.Notification.CATEGORY_NAVIGATION ||
+            sbn.notification.extras?.containsKey(android.app.Notification.EXTRA_MEDIA_SESSION) == true
+        ) {
+            return false
+        }
+        val lowerPkg = pkg.lowercase()
+        if (lowerPkg == "android" ||
+            lowerPkg.contains("systemui") ||
+            lowerPkg.contains("dialer") ||
+            lowerPkg.contains("telecom") ||
+            lowerPkg.contains("clock") ||
+            lowerPkg.contains("spotify")
+        ) {
+            return false
+        }
+
+        val cfg = com.mindful.android.models.StudyConfig.fromJson(
+            SharedPrefsHelper.getSetStudyConfigJson(this, null)
+        )
+        if (!cfg.blockNotificationShadeInFocus &&
+            !cfg.blockNotificationShadeInPomodoro &&
+            !cfg.blockNotificationShadeInOffline
+        ) {
+            return false
+        }
+
+        val offlineActive = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+        if (offlineActive && cfg.blockNotificationShadeInOffline) {
+            val allowlist = SharedPrefsHelper.getOfflineLearningAllowlist(this)
+            return pkg !in allowlist
+        }
+
+        if (!SharedPrefsHelper.isFocusSessionActive(this)) return false
+        val pomo = com.mindful.android.models.PomodoroState
+            .fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
+            ?.reconcile(System.currentTimeMillis())
+        if (pomo?.phase == "breakTime") return false
+        val pomodoroWorkActive = pomo?.phase == "work"
+        val enabled = if (pomodoroWorkActive) {
+            cfg.blockNotificationShadeInPomodoro
+        } else {
+            cfg.blockNotificationShadeInFocus
+        }
+        return enabled
     }
 
     override fun onDestroy() {

@@ -308,8 +308,7 @@ class FgMethodCallHandler(
                 val effective = pomodoro?.reconcile(System.currentTimeMillis())
                 val studyCfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 val activeMandatory = studyCfg.activeStudyScheduleAt(System.currentTimeMillis())
-                val mandatoryFocusBlockingGiveUp = !successful &&
-                    activeMandatory?.first?.mode == com.mindful.android.models.StudyScheduleWindow.MODE_FOCUS
+                val mandatoryFocusBlockingGiveUp = !successful && activeMandatory != null
                 if (mandatoryFocusBlockingGiveUp ||
                     (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
                         effective?.isRunning == true)
@@ -673,7 +672,7 @@ class FgMethodCallHandler(
                 val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 val chosenSubject = call.argument<String>("subject")?.trim()
                     ?.takeIf { it.isNotEmpty() } ?: cfg.activeSubjectTag
-                val durationMs = durationMinutes.coerceIn(1, 240) * 60_000L
+                val durationMs = durationMinutes.coerceIn(1, 720) * 60_000L
                 val endWall = System.currentTimeMillis() + durationMs
                 val endElapsed = SystemClock.elapsedRealtime() + durationMs
                 SharedPrefsHelper.clearOfflineEmergencyPause(context)
@@ -682,7 +681,7 @@ class FgMethodCallHandler(
                     endWallMs = endWall,
                     endElapsedMs = endElapsed,
                     allowlist = allowlist,
-                    durationMinutes = durationMinutes.coerceIn(1, 240),
+                    durationMinutes = durationMinutes.coerceIn(1, 720),
                     subject = chosenSubject,
                 )
                 // Auto-enable DND during Offline Learning to block distracting notifications
@@ -708,9 +707,7 @@ class FgMethodCallHandler(
             "stopOfflineLearningLockout" -> {
                 val studyCfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 val activeMandatory = studyCfg.activeStudyScheduleAt(System.currentTimeMillis())
-                val mandatoryOffline = activeMandatory?.first?.mode ==
-                    com.mindful.android.models.StudyScheduleWindow.MODE_OFFLINE
-                if (mandatoryOffline || SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
+                if (activeMandatory != null || SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
                     result.success(false)
                     return
                 }
@@ -922,22 +919,46 @@ class FgMethodCallHandler(
             }
 
             "getActiveMandatoryStudySchedule" -> {
+                val nowMs = System.currentTimeMillis()
                 val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
-                val active = cfg.activeStudyScheduleAt(System.currentTimeMillis())
-                if (active == null) {
-                    result.success(mapOf("isActive" to false))
-                } else {
+                val active = cfg.activeStudyScheduleAt(nowMs)
+                if (active != null) {
                     val (window, remainingMins) = active
                     result.success(
                         mapOf(
                             "isActive" to true,
+                            "isUpcoming" to false,
                             "id" to window.id,
                             "label" to window.label,
                             "mode" to window.mode,
+                            "usePomodoro" to window.usePomodoro,
+                            "startTod" to window.startTod,
                             "endTod" to window.endTod,
                             "remainingSeconds" to (remainingMins * 60),
+                            "startsInMinutes" to 0,
                         )
                     )
+                } else {
+                    val upcoming = cfg.upcomingStudyScheduleAt(nowMs)
+                    if (upcoming == null) {
+                        result.success(mapOf("isActive" to false, "isUpcoming" to false))
+                    } else {
+                        val (window, minsUntil) = upcoming
+                        result.success(
+                            mapOf(
+                                "isActive" to false,
+                                "isUpcoming" to true,
+                                "id" to window.id,
+                                "label" to window.label,
+                                "mode" to window.mode,
+                                "usePomodoro" to window.usePomodoro,
+                                "startTod" to window.startTod,
+                                "endTod" to window.endTod,
+                                "remainingSeconds" to (window.durationMinutes() * 60),
+                                "startsInMinutes" to minsUntil,
+                            )
+                        )
+                    }
                 }
             }
 

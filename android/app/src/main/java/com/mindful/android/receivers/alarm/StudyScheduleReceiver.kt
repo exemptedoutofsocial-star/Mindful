@@ -7,28 +7,29 @@ import android.content.Intent
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.mindful.android.AppConstants
-import com.mindful.android.BlackoutLauncherActivity
 import com.mindful.android.R
-import com.mindful.android.enums.DndWakeLock
-import com.mindful.android.generics.ServiceBinder
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper
 import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.StudyScheduleWindow
-import com.mindful.android.services.tracking.MindfulTrackerService
 import com.mindful.android.utils.AppUtils
 
 /**
- * Triggers a fixed mandatory Study Schedule window:
- * - `offline`: launches Mindful's normal Offline Learning lockout (with normal emergency pause).
- * - `focus`: opens Mindful directly to auto-start the normal Focus session (logged in DB with
- *   normal distracting apps, DND, breaks, emergencies, and Active Session screen).
+ * Fires before and at the start of a fixed mandatory Study Schedule window:
+ * - 5 minutes before start: posts a heads-up notification and opens the confirmation screen
+ *   so the user can choose **Online** (Normal Focus or Pomodoro) or **Offline Vault** first.
+ * - During the active window (if no session has started yet): posts a high-priority notification
+ *   and opens the mandatory selection screen until the user starts either Online or Offline.
  */
 class StudyScheduleReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "Mindful.StudyScheduleReceiver"
         const val ACTION_TRIGGER_STUDY_SCHEDULE = "com.mindful.android.action.triggerStudySchedule"
+        private const val PROMPT_DEEP_LINK = "com.mindful.android://open/mandatorySchedulePrompt"
+
+        @Volatile
+        private var lastUpcomingNotifiedKey: String = ""
 
         fun formatTod(tod: Int): String {
             val h = (tod / 60).coerceIn(0, 23).toString().padStart(2, '0')
@@ -36,74 +37,68 @@ class StudyScheduleReceiver : BroadcastReceiver() {
             return "$h:$m"
         }
 
-        /** Ensures the active mandatory window has its corresponding normal session started. */
-        fun enforceActiveWindow(context: Context, launchUi: Boolean = true): Boolean {
-            val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
-            val activePair = cfg.activeStudyScheduleAt(System.currentTimeMillis()) ?: return false
-            val (window, remainingMins) = activePair
-            if (remainingMins < 1) return false
+        private fun openPromptScreen(context: Context) {
+            val launchIntent = Intent(
+                Intent.ACTION_VIEW,
+                android.net.Uri.parse(PROMPT_DEEP_LINK),
+            ).apply {
+                setPackage(context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            AppUtils.launchActivitySafely(context, launchIntent)
+        }
 
+        /**
+         * Shows the Online/Offline (+ Pomodoro) selection notification & screen if a mandatory
+         * window is active or starting within [StudyScheduleWindow.PRE_NOTIFY_MINUTES] minutes.
+         */
+        fun enforceActiveWindow(
+            context: Context,
+            launchUi: Boolean = true,
+            includeUpcoming: Boolean = false,
+        ): Boolean {
+            val nowMs = System.currentTimeMillis()
             val offlineActive = SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
             val focusActive = SharedPrefsHelper.isFocusSessionActive(context)
             if (offlineActive || focusActive) return false
 
-            return if (window.mode == StudyScheduleWindow.MODE_OFFLINE) {
-                val durationMs = remainingMins.coerceIn(1, 720) * 60_000L
-                val endWall = System.currentTimeMillis() + durationMs
-                val endElapsed = android.os.SystemClock.elapsedRealtime() + durationMs
-                SharedPrefsHelper.clearOfflineEmergencyPause(context)
-                SharedPrefsHelper.setOfflineLearningLockout(
-                    context = context,
-                    endWallMs = endWall,
-                    endElapsedMs = endElapsed,
-                    allowlist = cfg.offlineLearningAllowlist,
-                    durationMinutes = remainingMins.coerceIn(1, 720),
-                    subject = cfg.activeSubjectTag,
-                )
-                if (cfg.offlineLearningAutoDnd) {
-                    NotificationHelper.toggleDnd(context, DndWakeLock.OFFLINE_LEARNING, true)
-                }
-                OfflineLearningExpiryReceiver.schedule(context)
-                runCatching {
-                    androidx.core.content.ContextCompat.startForegroundService(
-                        context,
-                        Intent(context, MindfulTrackerService::class.java)
-                            .setAction(ServiceBinder.ACTION_START_MINDFUL_SERVICE),
-                    )
-                }.onFailure { Log.w(TAG, "Could not start tracker for scheduled offline mode", it) }
+            val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+            val activePair = cfg.activeStudyScheduleAt(nowMs)
+            if (activePair != null) {
+                val (window, remainingMins) = activePair
+                if (remainingMins < 1) return false
+                val styleLabel = if (window.usePomodoro) "Online Pomodoro" else "Online Focus"
                 postNotification(
                     context,
-                    title = "Mandatory Offline Study: ${window.label}",
-                    body = "Active until ${formatTod(window.endTod)} ($remainingMins min left).",
-                    deepLink = "com.mindful.android://open/study?tab=1",
+                    title = "Mandatory Study Block: ${window.label}",
+                    body = "Choose $styleLabel or Offline Vault to start ($remainingMins min left until ${formatTod(window.endTod)}).",
+                    deepLink = PROMPT_DEEP_LINK,
                 )
                 if (launchUi) {
-                    AppUtils.launchActivitySafely(
-                        context,
-                        BlackoutLauncherActivity.createIntent(context, BlackoutLauncherActivity.MODE_OFFLINE),
-                    )
+                    openPromptScreen(context)
                 }
-                true
-            } else {
-                // Online Focus mode: notify & open Mindful so Flutter starts the EXACT normal Focus session
-                postNotification(
-                    context,
-                    title = "Mandatory Focus Block: ${window.label}",
-                    body = "Tap to continue your scheduled focus session until ${formatTod(window.endTod)}.",
-                    deepLink = "com.mindful.android://open/home?startScheduledFocus=1",
-                )
-                if (launchUi) {
-                    val launchIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        android.net.Uri.parse("com.mindful.android://open/home?startScheduledFocus=1"),
-                    ).apply {
-                        setPackage(context.packageName)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    }
-                    AppUtils.launchActivitySafely(context, launchIntent)
-                }
-                true
+                return true
             }
+
+            if (!includeUpcoming) return false
+            val upcomingPair = cfg.upcomingStudyScheduleAt(nowMs) ?: return false
+            val (window, minsUntil) = upcomingPair
+            val dayBucket = nowMs / 3_600_000L
+            val dedupeKey = "${window.id}:${window.startTod}:$dayBucket"
+            if (lastUpcomingNotifiedKey == dedupeKey) return false
+            lastUpcomingNotifiedKey = dedupeKey
+
+            val styleLabel = if (window.usePomodoro) "Online Pomodoro" else "Online Focus"
+            postNotification(
+                context,
+                title = "Starts in $minsUntil min: ${window.label}",
+                body = "Tap to choose $styleLabel or Offline Vault before ${formatTod(window.startTod)}.",
+                deepLink = PROMPT_DEEP_LINK,
+            )
+            if (launchUi) {
+                openPromptScreen(context)
+            }
+            return true
         }
 
         private fun postNotification(
@@ -135,9 +130,9 @@ class StudyScheduleReceiver : BroadcastReceiver() {
         if (intent.action != ACTION_TRIGGER_STUDY_SCHEDULE) return
         val appContext = context.applicationContext
         try {
-            enforceActiveWindow(appContext, launchUi = true)
+            enforceActiveWindow(appContext, launchUi = true, includeUpcoming = true)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to enforce study schedule", e)
+            Log.e(TAG, "Failed to handle study schedule confirmation", e)
         } finally {
             AlarmTasksSchedulingHelper.scheduleFixedStudySchedules(appContext)
         }

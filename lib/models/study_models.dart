@@ -62,7 +62,8 @@ class StudyScheduleWindow {
   final String label;
   final int startTod; // 0..1439
   final int endTod;   // 0..1439 (overnight supported)
-  final String mode;  // 'focus' | 'offline'
+  final String mode;  // 'focus' | 'offline' (default choice on confirmation screen)
+  final bool usePomodoro;
   final List<int> daysOfWeek; // ISO: 1=Mon .. 7=Sun
   final bool isEnabled;
 
@@ -72,6 +73,7 @@ class StudyScheduleWindow {
     this.startTod = 17 * 60,
     this.endTod = 18 * 60,
     this.mode = modeFocus,
+    this.usePomodoro = false,
     this.daysOfWeek = const [1, 2, 3, 4, 5, 6, 7],
     this.isEnabled = true,
   });
@@ -104,6 +106,7 @@ class StudyScheduleWindow {
     int? startTod,
     int? endTod,
     String? mode,
+    bool? usePomodoro,
     List<int>? daysOfWeek,
     bool? isEnabled,
   }) =>
@@ -113,6 +116,7 @@ class StudyScheduleWindow {
         startTod: startTod ?? this.startTod,
         endTod: endTod ?? this.endTod,
         mode: mode ?? this.mode,
+        usePomodoro: usePomodoro ?? this.usePomodoro,
         daysOfWeek: daysOfWeek ?? this.daysOfWeek,
         isEnabled: isEnabled ?? this.isEnabled,
       );
@@ -123,6 +127,7 @@ class StudyScheduleWindow {
         'startTod': startTod,
         'endTod': endTod,
         'mode': mode,
+        'usePomodoro': usePomodoro,
         'daysOfWeek': daysOfWeek,
         'isEnabled': isEnabled,
       };
@@ -148,6 +153,7 @@ class StudyScheduleWindow {
       startTod: startTod,
       endTod: endTod,
       mode: mode,
+      usePomodoro: map['usePomodoro'] as bool? ?? false,
       daysOfWeek: rawDays.isNotEmpty ? rawDays : const [1, 2, 3, 4, 5, 6, 7],
       isEnabled: map['isEnabled'] as bool? ?? true,
     );
@@ -666,6 +672,22 @@ class PomodoroState {
 
   int get plannedDurationSeconds =>
       (workMinutes * totalRounds + breakMinutes * (totalRounds - 1)) * 60;
+
+  /// Returns a copy whose work/break rounds fit within [totalMinutes].
+  /// Keeps configured workMinutes/breakMinutes whenever at least one full work round fits.
+  PomodoroState fitForWindowMinutes(int totalMinutes) {
+    final safeTotal = totalMinutes.clamp(1, 720).toInt();
+    final safeWork = workMinutes.clamp(1, 180).toInt();
+    final safeBreak = breakMinutes.clamp(0, 60).toInt();
+    if (safeTotal < safeWork) {
+      return copyWith(workMinutes: safeTotal, totalRounds: 1);
+    }
+    final cycle = safeWork + safeBreak;
+    final rounds = ((safeTotal + safeBreak) ~/ (cycle > 0 ? cycle : safeWork))
+        .clamp(1, 12)
+        .toInt();
+    return copyWith(totalRounds: rounds);
+  }
 
   bool matchesFocusSession(int startEpochMs, int durationSecs) =>
       cycleStartEpochMs > 0 &&

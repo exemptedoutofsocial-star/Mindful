@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mindful/config/navigation/app_routes.dart';
+import 'package:mindful/config/navigation/app_routes_observer.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/config/app_constants.dart';
@@ -32,6 +33,7 @@ import 'package:mindful/ui/screens/home/dashboard/tab_dashboard.dart';
 import 'package:mindful/ui/screens/home/notifications/new_notification_schedule_fab.dart';
 import 'package:mindful/ui/screens/home/statistics/tab_statistics.dart';
 import 'package:mindful/ui/screens/home/notifications/tab_notifications.dart';
+import 'package:mindful/ui/screens/study/mandatory_schedule_prompt_screen.dart';
 import 'package:mindful/ui/transitions/default_hero.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -77,38 +79,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_checkingMandatorySchedule || !mounted) return;
     _checkingMandatorySchedule = true;
     try {
-      final active = await MethodChannelService.instance
+      final info = await MethodChannelService.instance
           .getActiveMandatoryStudySchedule();
-      if (!mounted || active['isActive'] != true) return;
-      final mode = active['mode'] as String? ?? 'focus';
-      final label = active['label'] as String? ?? 'Study Block';
-      final remainingSecs = (active['remainingSeconds'] as num?)?.toInt() ?? 0;
-      if (remainingSecs < 30) return;
+      if (!mounted) return;
+      final isActive = info['isActive'] == true;
+      final isUpcoming = info['isUpcoming'] == true;
+      if (!isActive && !isUpcoming) return;
 
-      if (mode == 'offline') {
-        final offline =
-            await MethodChannelService.instance.getOfflineLearningStatus();
-        if (offline['isActive'] == true && mounted) {
-          await MethodChannelService.instance
-              .openBlackoutLauncher(mode: 'offline');
-        }
-        return;
-      }
+      final remainingSecs = (info['remainingSeconds'] as num?)?.toInt() ?? 0;
+      if (remainingSecs < 60) return;
 
-      // Online Focus mode: auto-start the EXACT normal Focus session (logged, emergencies & breaks intact!)
       final focusNotifier = ref.read(focusModeProvider.notifier);
       await focusNotifier.ready;
       if (!mounted) return;
-      final existingSession = ref.read(focusModeProvider).activeSession.value;
-      if (existingSession != null) return;
+      if (ref.read(focusModeProvider).activeSession.value != null) return;
       final offline =
           await MethodChannelService.instance.getOfflineLearningStatus();
-      if (offline['isActive'] == true || !mounted) return;
+      if (!mounted || offline['isActive'] == true) return;
 
-      await focusNotifier.startNewSession(durationSecs: remainingSecs);
-      if (!mounted) return;
-      context.showSnackAlert("Mandatory study window started: $label");
-      Navigator.of(context).pushNamed(AppRoutes.activeSessionPath);
+      if (!isActive && isUpcoming) {
+        final id = info['id'] as String? ?? '';
+        final startTod = (info['startTod'] as num?)?.toInt() ?? 0;
+        final key = '$id:$startTod:${DateTime.now().day}';
+        if (MandatorySchedulePromptScreen.dismissedUpcomingKey == key) return;
+      }
+
+      if (AppRoutesObserver.instance.currentRoute ==
+          AppRoutes.mandatorySchedulePromptPath) {
+        return;
+      }
+      Navigator.of(context).pushNamed(AppRoutes.mandatorySchedulePromptPath);
     } finally {
       _checkingMandatorySchedule = false;
     }

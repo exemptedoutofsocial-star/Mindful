@@ -288,7 +288,7 @@ object AlarmTasksSchedulingHelper {
         val studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
         val now = System.currentTimeMillis()
         val nextMs = studyConfig.studySchedules
-            .mapNotNull { it.nextStartEpochMs(now) }
+            .mapNotNull { it.nextAlarmEpochMs(now) }
             .minOrNull()
         if (nextMs == null) {
             cancelExactAlarmTasks(

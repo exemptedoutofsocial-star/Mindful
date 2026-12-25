@@ -22,6 +22,7 @@ import 'package:mindful/ui/screens/restriction_groups/restriction_groups_screen.
 import 'package:mindful/ui/screens/settings/settings_screen.dart';
 import 'package:mindful/ui/screens/shorts_blocking/shorts_blocking_screen.dart';
 import 'package:mindful/ui/screens/notifications/notifications_screen.dart';
+import 'package:mindful/ui/screens/study/mandatory_schedule_prompt_screen.dart';
 import 'package:mindful/ui/screens/study/study_hub_screen.dart';
 import 'package:mindful/ui/screens/websites_blocking/websites_blocking_screen.dart';
 import 'package:mindful/ui/splash_screen.dart';
@@ -44,6 +45,7 @@ class AppRoutes {
   static const String appDashboardPath = '/appDashboard';
   static const String notificationsPath = '/notifications';
   static const String studyPath = '/study';
+  static const String mandatorySchedulePromptPath = '/mandatorySchedulePrompt';
 
   static final Map<String, Widget Function(BuildContext)> routes = {
     /// Root
@@ -111,5 +113,9 @@ class AppRoutes {
         suggestedFocusTask: context.resolveParam<String>("focusTask"),
       );
     },
+
+    /// Mandatory Study Schedule confirmation & Online/Offline/Pomodoro picker
+    mandatorySchedulePromptPath: (context) =>
+        const MandatorySchedulePromptScreen(),
   };
 }

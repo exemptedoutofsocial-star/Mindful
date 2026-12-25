@@ -210,29 +210,36 @@ class PomodoroNotifier extends StateNotifier<PomodoroState> {
     await _persist();
   });
 
-  Future<bool> start({required FocusModeNotifier focus}) => _enqueue(() async {
-    await focus.ready;
-    if (!mounted) return false;
-    if (state.phase == PomodoroPhase.work ||
-        state.phase == PomodoroPhase.breakTime) {
-      return false;
-    }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    state = state.copyWith(
-      currentRound: 1,
-      phase: PomodoroPhase.work,
-      phaseEndEpochMs: now + (state.workMinutes * 60 * 1000),
-      cycleStartEpochMs: now,
-    );
-    if (!await _persist()) return false;
-    await MethodChannelService.instance.setPomodoroBreak(false);
-    if (!mounted) return false;
-    // Finish linking the Focus session independently of the initiating widget's lifetime.
-    await focus.startNewSession(durationSecs: state.plannedDurationSeconds);
-    if (!mounted) return false;
-    _ensureTicker();
-    return true;
-  });
+  Future<bool> start({
+    required FocusModeNotifier focus,
+    int? targetTotalMinutes,
+  }) =>
+      _enqueue(() async {
+        await focus.ready;
+        if (!mounted) return false;
+        if (state.phase == PomodoroPhase.work ||
+            state.phase == PomodoroPhase.breakTime) {
+          return false;
+        }
+        final fitted = targetTotalMinutes != null && targetTotalMinutes > 0
+            ? state.fitForWindowMinutes(targetTotalMinutes)
+            : state;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        state = fitted.copyWith(
+          currentRound: 1,
+          phase: PomodoroPhase.work,
+          phaseEndEpochMs: now + (fitted.workMinutes * 60 * 1000),
+          cycleStartEpochMs: now,
+        );
+        if (!await _persist()) return false;
+        await MethodChannelService.instance.setPomodoroBreak(false);
+        if (!mounted) return false;
+        // Finish linking the Focus session independently of the initiating widget's lifetime.
+        await focus.startNewSession(durationSecs: state.plannedDurationSeconds);
+        if (!mounted) return false;
+        _ensureTicker();
+        return true;
+      });
 
   Future<bool> stop() => _enqueue(() async {
     if (!mounted) return false;

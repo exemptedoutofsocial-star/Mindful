@@ -187,9 +187,9 @@ class FocusConfigurations extends ConsumerWidget {
               DefaultListTile(
                 position: ItemPosition.mid,
                 switchValue: studyCfg.blockNotificationShadeInFocus,
-                titleText: "Block notification panel (Focus Mode)",
+                titleText: "Block notification panel & alerts (Online)",
                 subtitleText:
-                    "Auto-closes the notification shade & quick settings during normal Focus sessions.",
+                    "Auto-closes the shade & silences distracting incoming alerts during Online Focus (calls, alarms & Spotify stay allowed).",
                 onPressed: () async {
                   if (studyCfg.blockNotificationShadeInFocus) {
                     await ref.read(parentalControlsProvider.notifier).init();

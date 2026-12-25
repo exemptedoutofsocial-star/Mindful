@@ -106,6 +106,26 @@ data class StudyConfig(
         return null
     }
 
+    /** Returns the soonest enabled window starting within `1..leadMinutes` minutes from `nowMs`. */
+    fun upcomingStudyScheduleAt(
+        nowMs: Long = System.currentTimeMillis(),
+        leadMinutes: Int = StudyScheduleWindow.PRE_NOTIFY_MINUTES,
+    ): Pair<StudyScheduleWindow, Int>? {
+        var best: Pair<StudyScheduleWindow, Int>? = null
+        for (window in studySchedules) {
+            if (!window.isEnabled || window.startTod == window.endTod) continue
+            val startMs = window.nextStartEpochMs(nowMs) ?: continue
+            val deltaMs = startMs - nowMs
+            if (deltaMs in 1L..(leadMinutes * 60_000L + 5_000L)) {
+                val minsUntil = ((deltaMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+                if (best == null || minsUntil < best.second) {
+                    best = window to minsUntil
+                }
+            }
+        }
+        return best
+    }
+
     /** Evaluate policy changes natively; the Flutter controls are not a trust boundary. */
     fun weakens(previous: StudyConfig): Boolean {
         fun inChatWindow(config: StudyConfig, minute: Int): Boolean {
@@ -141,9 +161,7 @@ data class StudyConfig(
             val match = studySchedules.firstOrNull { it.id == oldW.id && it.isEnabled }
             match == null ||
                 match.durationMinutes() < oldW.durationMinutes() ||
-                !match.daysOfWeek.containsAll(oldW.daysOfWeek) ||
-                (oldW.mode == StudyScheduleWindow.MODE_OFFLINE &&
-                    match.mode == StudyScheduleWindow.MODE_FOCUS)
+                !match.daysOfWeek.containsAll(oldW.daysOfWeek)
         }
         return youtubeWeakened ||
             scheduleWeakened ||
@@ -399,6 +417,7 @@ data class StudyConfig(
                         startTod = startTod,
                         endTod = endTod,
                         mode = mode,
+                        usePomodoro = o.optBoolean("usePomodoro", false),
                         daysOfWeek = if (days.isNotEmpty()) days else setOf(1, 2, 3, 4, 5, 6, 7),
                         isEnabled = o.optBoolean("isEnabled", true),
                     )
@@ -415,12 +434,14 @@ data class StudyScheduleWindow(
     val startTod: Int = 17 * 60,
     val endTod: Int = 18 * 60,
     val mode: String = MODE_FOCUS,
+    val usePomodoro: Boolean = false,
     val daysOfWeek: Set<Int> = setOf(1, 2, 3, 4, 5, 6, 7), // ISO: 1=Mon .. 7=Sun
     val isEnabled: Boolean = true,
 ) {
     companion object {
         const val MODE_FOCUS = "focus"
         const val MODE_OFFLINE = "offline"
+        const val PRE_NOTIFY_MINUTES = 5
     }
 
     fun durationMinutes(): Int =
@@ -462,5 +483,18 @@ data class StudyScheduleWindow(
             if (isoDay in daysOfWeek) return cal.timeInMillis
         }
         return null
+    }
+
+    /**
+     * Returns the earliest upcoming alarm trigger strictly after `nowMs`:
+     * either `PRE_NOTIFY_MINUTES` before start (for Online/Offline confirmation) or the exact start.
+     */
+    fun nextAlarmEpochMs(
+        nowMs: Long = System.currentTimeMillis(),
+        leadMinutes: Int = PRE_NOTIFY_MINUTES,
+    ): Long? {
+        val startMs = nextStartEpochMs(nowMs) ?: return null
+        val leadMs = startMs - (leadMinutes * 60_000L)
+        return if (leadMs > nowMs + 5_000L) leadMs else startMs
     }
 }

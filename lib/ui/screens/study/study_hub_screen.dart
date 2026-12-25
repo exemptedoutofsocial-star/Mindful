@@ -534,10 +534,33 @@ class _PomodoroTab extends ConsumerWidget {
           },
         ).sliver,
         DefaultListTile(
-          position: ItemPosition.bottom,
-          titleText: "Block notification panel (Pomodoro)",
+          position: ItemPosition.mid,
+          titleText: "Block notifications & panel (Online Focus)",
           subtitleText:
-              "Auto-closes the notification shade & quick settings during Pomodoro work rounds (allowed during breaks).",
+              "Auto-closes the shade & silences distracting alerts during Online Focus (calls, alarms & Spotify stay allowed).",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.blockNotificationShadeInFocus),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.blockNotificationShadeInFocus &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    blockNotificationShadeInFocus:
+                        !cfg.blockNotificationShadeInFocus,
+                  ),
+                );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Block notifications & panel (Pomodoro)",
+          subtitleText:
+              "Auto-closes the shade & silences distracting alerts during Pomodoro work rounds (allowed during breaks).",
           switchValue: ref.watch(
             studyConfigProvider.select((v) => v.blockNotificationShadeInPomodoro),
           ),
@@ -976,9 +999,9 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
         ).sliver,
         DefaultListTile(
           position: ItemPosition.mid,
-          titleText: "Block notification panel (Offline)",
+          titleText: "Block notifications & panel (Offline)",
           subtitleText:
-              "Auto-closes the notification shade & quick settings during active Offline Learning lockouts.",
+              "Auto-closes the shade & silences non-allowlisted alerts during Offline Learning lockouts (calls, alarms & Spotify stay allowed).",
           switchValue: ref.watch(
             studyConfigProvider.select((v) => v.blockNotificationShadeInOffline),
           ),
@@ -2984,7 +3007,7 @@ class _FixedStudySchedulesCard extends ConsumerWidget {
           ),
           const SizedBox(height: 4),
           const StyledText(
-            "Automatically starts and logs your normal Online Focus or Offline Learning session during these windows (normal breaks & emergency pause included).",
+            "5 min before start, Mindful sends a confirmation notification & picker screen to choose Online (Normal or Pomodoro) or Offline Vault.",
             fontSize: 11,
             isSubtitle: true,
           ),
@@ -2998,7 +3021,7 @@ class _FixedStudySchedulesCard extends ConsumerWidget {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: const StyledText(
-                "No fixed study windows yet. Tap Add to lock in a daily Focus or Offline study block.",
+                "No fixed study windows yet. Tap Add to schedule a mandatory study block.",
                 fontSize: 11.5,
                 isSubtitle: true,
               ),
@@ -3006,7 +3029,6 @@ class _FixedStudySchedulesCard extends ConsumerWidget {
           ] else ...[
             const SizedBox(height: 10),
             ...schedules.map((w) {
-              final isOffline = w.mode == StudyScheduleWindow.modeOffline;
               final activeMins =
                   w.remainingMinutesAt(isoDay, prevIsoDay, minuteOfDay);
               final isLive = activeMins > 0;
@@ -3023,100 +3045,163 @@ class _FixedStudySchedulesCard extends ConsumerWidget {
                       ? Border.all(color: cs.primary, width: 1.2)
                       : null,
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      isOffline
-                          ? FluentIcons.lock_closed_20_filled
-                          : FluentIcons.target_20_filled,
-                      size: 18,
-                      color: isOffline ? Colors.teal : cs.primary,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                    Row(
+                      children: [
+                        Icon(
+                          w.usePomodoro
+                              ? FluentIcons.clock_alarm_20_filled
+                              : FluentIcons.target_20_filled,
+                          size: 18,
+                          color: w.usePomodoro ? Colors.deepOrange : cs.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Flexible(
-                                child: StyledText(
-                                  w.label,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if (isLive) ...[
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: cs.primary,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    "LIVE • ${activeMins}m",
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: cs.onPrimary,
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: StyledText(
+                                      w.label,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                ),
-                              ],
+                                  if (isLive) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: cs.primary,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        "LIVE • ${activeMins}m",
+                                        style: TextStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: cs.onPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              StyledText(
+                                "${_fmtTod(w.startTod)} – ${_fmtTod(w.endTod)} • ${_fmtDays(w.daysOfWeek)}",
+                                fontSize: 11,
+                                isSubtitle: true,
+                              ),
                             ],
                           ),
-                          const SizedBox(height: 2),
-                          StyledText(
-                            "${_fmtTod(w.startTod)} – ${_fmtTod(w.endTod)} • ${_fmtDays(w.daysOfWeek)} • ${isOffline ? 'Offline' : 'Online Focus'}",
-                            fontSize: 11,
-                            isSubtitle: true,
-                          ),
-                        ],
-                      ),
+                        ),
+                        Switch(
+                          value: w.isEnabled,
+                          onChanged: (val) async {
+                            if (!val &&
+                                !await _canRelaxUnderInvincibleMode(
+                                    context, ref)) {
+                              return;
+                            }
+                            final latest = ref.read(studyConfigProvider);
+                            await notifier.update(
+                              latest.copyWith(
+                                studySchedules: latest.studySchedules
+                                    .map((e) => e.id == w.id
+                                        ? e.copyWith(isEnabled: val)
+                                        : e)
+                                    .toList(),
+                              ),
+                            );
+                          },
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: "Remove schedule",
+                          icon: const Icon(FluentIcons.dismiss_16_regular,
+                              size: 16),
+                          onPressed: () async {
+                            if (w.isEnabled &&
+                                !await _canRelaxUnderInvincibleMode(
+                                    context, ref)) {
+                              return;
+                            }
+                            final latest = ref.read(studyConfigProvider);
+                            await notifier.update(
+                              latest.copyWith(
+                                studySchedules: latest.studySchedules
+                                    .where((e) => e.id != w.id)
+                                    .toList(),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
-                    Switch(
-                      value: w.isEnabled,
-                      onChanged: (val) async {
-                        if (!val &&
-                            !await _canRelaxUnderInvincibleMode(context, ref)) {
-                          return;
-                        }
-                        final latest = ref.read(studyConfigProvider);
-                        await notifier.update(
-                          latest.copyWith(
-                            studySchedules: latest.studySchedules
-                                .map((e) => e.id == w.id
-                                    ? e.copyWith(isEnabled: val)
-                                    : e)
-                                .toList(),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text("Normal Focus",
+                              style: TextStyle(fontSize: 10.5)),
+                          selected: !w.usePomodoro,
+                          onSelected: (on) async {
+                            if (!on) return;
+                            final latest = ref.read(studyConfigProvider);
+                            await notifier.update(
+                              latest.copyWith(
+                                studySchedules: latest.studySchedules
+                                    .map((e) => e.id == w.id
+                                        ? e.copyWith(usePomodoro: false)
+                                        : e)
+                                    .toList(),
+                              ),
+                            );
+                          },
+                        ),
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text("Pomodoro",
+                              style: TextStyle(fontSize: 10.5)),
+                          selected: w.usePomodoro,
+                          onSelected: (on) async {
+                            if (!on) return;
+                            final latest = ref.read(studyConfigProvider);
+                            await notifier.update(
+                              latest.copyWith(
+                                studySchedules: latest.studySchedules
+                                    .map((e) => e.id == w.id
+                                        ? e.copyWith(usePomodoro: true)
+                                        : e)
+                                    .toList(),
+                              ),
+                            );
+                          },
+                        ),
+                        if (isLive)
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: const Icon(FluentIcons.play_16_filled,
+                                size: 13),
+                            label: const Text("Choose Mode",
+                                style: TextStyle(fontSize: 10.5)),
+                            onPressed: () => Navigator.of(context)
+                                .pushNamed(AppRoutes.mandatorySchedulePromptPath),
                           ),
-                        );
-                      },
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: "Remove schedule",
-                      icon: const Icon(FluentIcons.dismiss_16_regular, size: 16),
-                      onPressed: () async {
-                        if (w.isEnabled &&
-                            !await _canRelaxUnderInvincibleMode(context, ref)) {
-                          return;
-                        }
-                        final latest = ref.read(studyConfigProvider);
-                        await notifier.update(
-                          latest.copyWith(
-                            studySchedules: latest.studySchedules
-                                .where((e) => e.id != w.id)
-                                .toList(),
-                          ),
-                        );
-                      },
+                      ],
                     ),
                   ],
                 ),
@@ -3140,7 +3225,7 @@ class _AddStudyScheduleSheetState extends State<_AddStudyScheduleSheet> {
   final _labelController = TextEditingController(text: 'Deep Study');
   int _startTod = 17 * 60;
   int _endTod = 18 * 60 + 30;
-  String _mode = StudyScheduleWindow.modeFocus;
+  bool _usePomodoro = false;
   final Set<int> _days = {1, 2, 3, 4, 5, 6, 7};
 
   static const List<String> _dayLabels = [
@@ -3200,7 +3285,7 @@ class _AddStudyScheduleSheetState extends State<_AddStudyScheduleSheet> {
           ),
           const SizedBox(height: 4),
           const StyledText(
-            "Forces a normal Online Focus or Offline Learning session during this window.",
+            "5 min before start, you'll get a confirmation alert & screen to pick Online or Offline Vault.",
             fontSize: 12,
             isSubtitle: true,
           ),
@@ -3216,21 +3301,27 @@ class _AddStudyScheduleSheetState extends State<_AddStudyScheduleSheet> {
             ),
           ),
           const SizedBox(height: 12),
-          SegmentedButton<String>(
+          SegmentedButton<bool>(
             segments: const [
               ButtonSegment(
-                value: StudyScheduleWindow.modeFocus,
-                icon: Icon(FluentIcons.target_20_regular, size: 16),
-                label: Text("Online Focus"),
+                value: false,
+                icon: Icon(FluentIcons.timer_20_regular, size: 16),
+                label: Text("Normal Focus"),
               ),
               ButtonSegment(
-                value: StudyScheduleWindow.modeOffline,
-                icon: Icon(FluentIcons.lock_closed_20_regular, size: 16),
-                label: Text("Offline Vault"),
+                value: true,
+                icon: Icon(FluentIcons.clock_alarm_20_regular, size: 16),
+                label: Text("Pomodoro"),
               ),
             ],
-            selected: {_mode},
-            onSelectionChanged: (sel) => setState(() => _mode = sel.first),
+            selected: {_usePomodoro},
+            onSelectionChanged: (sel) => setState(() => _usePomodoro = sel.first),
+          ),
+          const SizedBox(height: 4),
+          const StyledText(
+            "Default Online style when the confirmation screen opens (you can still switch between Online Focus, Pomodoro, or Offline Vault).",
+            fontSize: 11,
+            isSubtitle: true,
           ),
           const SizedBox(height: 12),
           Row(
@@ -3290,7 +3381,8 @@ class _AddStudyScheduleSheetState extends State<_AddStudyScheduleSheet> {
                         label: label.isEmpty ? 'Study Block' : label,
                         startTod: _startTod,
                         endTod: _endTod,
-                        mode: _mode,
+                        mode: StudyScheduleWindow.modeFocus,
+                        usePomodoro: _usePomodoro,
                         daysOfWeek: sortedDays,
                         isEnabled: true,
                       ),
