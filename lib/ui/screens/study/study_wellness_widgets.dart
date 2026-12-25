@@ -145,47 +145,443 @@ class StudyProgressBannerCard extends ConsumerWidget {
   }
 }
 
-/// Subject Focus Tag selector & logged minutes summary (Class 11, JLPT N4, Error Review, Revision).
-class SubjectFocusSummaryCard extends ConsumerWidget {
-  const SubjectFocusSummaryCard({super.key});
+/// Subject / Focus Area manager & total time studied summary.
+/// Supports adding/removing custom subjects and shows per-subject + overall total time.
+class SubjectFocusSummaryCard extends ConsumerStatefulWidget {
+  const SubjectFocusSummaryCard({super.key, this.compact = false});
+
+  final bool compact;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SubjectFocusSummaryCard> createState() =>
+      _SubjectFocusSummaryCardState();
+}
+
+class _SubjectFocusSummaryCardState
+    extends ConsumerState<SubjectFocusSummaryCard> {
+  final _addController = TextEditingController();
+  bool _showQuickAdd = false;
+
+  @override
+  void dispose() {
+    _addController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _addSubject() async {
+    final text = _addController.text.trim();
+    if (text.isEmpty) return;
+    final saved = await ref.read(studyConfigProvider.notifier).addSubject(text);
+    if (!mounted) return;
+    if (saved) {
+      _addController.clear();
+      setState(() => _showQuickAdd = false);
+    } else {
+      context.showSnackAlert("Could not add subject (max 20 subjects).");
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final cfg = ref.watch(studyConfigProvider);
     final subjectMins =
         ref.watch(studyProgressProvider.select((v) => v.subjectFocusMinutes));
+    final totalMins = ref.watch(
+      studyProgressProvider.select((v) => v.totalSubjectFocusMinutes),
+    );
     final cfgNotifier = ref.read(studyConfigProvider.notifier);
+    final theme = Theme.of(context);
+    final subjects = cfg.availableSubjects;
+    final maxSubjectMins = subjectMins.values.fold<int>(
+      1,
+      (prev, val) => val > prev ? val : prev,
+    );
+    final archivedSubjects = subjectMins.entries
+        .where((e) =>
+            e.value > 0 &&
+            !subjects.any((s) => s.toLowerCase() == e.key.toLowerCase()))
+        .toList();
 
     return RoundedContainer(
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const StyledText(
-            "Active Study Track",
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
+          Row(
+            children: [
+              Expanded(
+                child: StyledText(
+                  widget.compact ? "Focus Subject" : "Study Subjects & Time",
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: StyledText(
+                  "Total: ${StudyProgress.formatMinutes(totalMins)}",
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (widget.compact)
+                IconButton(
+                  tooltip: "Add subject",
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    _showQuickAdd
+                        ? FluentIcons.dismiss_20_regular
+                        : FluentIcons.add_circle_20_regular,
+                    size: 18,
+                  ),
+                  onPressed: () =>
+                      setState(() => _showQuickAdd = !_showQuickAdd),
+                ),
+            ],
           ),
           const SizedBox(height: 4),
-          const StyledText(
-            "Tag focus sessions to balance Class 11 & JLPT N4 steadily.",
+          StyledText(
+            widget.compact
+                ? "Picked before each session so your study time lands in Statistics."
+                : "Total time studied across Focus, Pomodoro & Offline sessions.",
             fontSize: 11,
             isSubtitle: true,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          if (widget.compact) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: subjects.map((tag) {
+                final mins = subjectMins[tag] ?? 0;
+                final selected = cfg.activeSubjectTag == tag;
+                return ChoiceChip(
+                  label: Text(
+                    mins > 0
+                        ? "$tag • ${StudyProgress.formatMinutes(mins)}"
+                        : tag,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  selected: selected,
+                  onSelected: (_) =>
+                      cfgNotifier.update(cfg.copyWith(activeSubjectTag: tag)),
+                );
+              }).toList(),
+            ),
+            if (_showQuickAdd) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _addController,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _addSubject(),
+                      decoration: const InputDecoration(
+                        hintText: "New subject (e.g. Physics, Kanji)",
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: _addSubject,
+                    child: const Text("Add"),
+                  ),
+                ],
+              ),
+            ],
+          ] else ...[
+            ...subjects.map((tag) {
+              final mins = subjectMins[tag] ?? 0;
+              final selected = cfg.activeSubjectTag == tag;
+              final ratio = mins <= 0 ? 0.0 : (mins / maxSubjectMins).clamp(0.05, 1.0);
+              return InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () =>
+                    cfgNotifier.update(cfg.copyWith(activeSubjectTag: tag)),
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? theme.colorScheme.primaryContainer.withAlpha(110)
+                        : theme.colorScheme.surfaceContainerHighest.withAlpha(90),
+                    borderRadius: BorderRadius.circular(12),
+                    border: selected
+                        ? Border.all(
+                            color: theme.colorScheme.primary,
+                            width: 1.2,
+                          )
+                        : null,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            selected
+                                ? FluentIcons.checkmark_circle_20_filled
+                                : FluentIcons.circle_20_regular,
+                            size: 16,
+                            color: selected ? theme.colorScheme.primary : null,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: StyledText(
+                              tag,
+                              fontSize: 13,
+                              fontWeight:
+                                  selected ? FontWeight.bold : FontWeight.w500,
+                            ),
+                          ),
+                          StyledText(
+                            StudyProgress.formatMinutes(mins),
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          if (subjects.length > 1) ...[
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: "Remove subject",
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              icon: const Icon(
+                                FluentIcons.dismiss_16_regular,
+                                size: 16,
+                              ),
+                              onPressed: () => cfgNotifier.removeSubject(tag),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: ratio,
+                          minHeight: 5,
+                          backgroundColor:
+                              theme.colorScheme.surfaceContainerHighest,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+            if (archivedSubjects.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              ...archivedSubjects.map((entry) => Padding(
+                    padding: const EdgeInsets.only(bottom: 4, left: 4, right: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: StyledText(
+                            "${entry.key} (removed)",
+                            fontSize: 11,
+                            isSubtitle: true,
+                          ),
+                        ),
+                        StyledText(
+                          StudyProgress.formatMinutes(entry.value),
+                          fontSize: 11,
+                          isSubtitle: true,
+                        ),
+                      ],
+                    ),
+                  )),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _addController,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _addSubject(),
+                    decoration: const InputDecoration(
+                      hintText: "Add subject (e.g. Physics, Kanji)...",
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  icon: const Icon(FluentIcons.add_20_filled, size: 16),
+                  label: const Text("Add"),
+                  onPressed: _addSubject,
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Modal bottom sheet prompting the user to pick (or add) the focus subject
+/// right before starting a Focus, Pomodoro, or Offline session.
+Future<String?> showSubjectPickerSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  required String modeLabel,
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheetCtx) => _SubjectPickerSheet(modeLabel: modeLabel),
+  );
+}
+
+class _SubjectPickerSheet extends ConsumerStatefulWidget {
+  const _SubjectPickerSheet({required this.modeLabel});
+
+  final String modeLabel;
+
+  @override
+  ConsumerState<_SubjectPickerSheet> createState() =>
+      _SubjectPickerSheetState();
+}
+
+class _SubjectPickerSheetState extends ConsumerState<_SubjectPickerSheet> {
+  final _controller = TextEditingController();
+  late String _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = ref.read(studyConfigProvider);
+    final subjects = cfg.availableSubjects;
+    _selected = subjects.contains(cfg.activeSubjectTag)
+        ? cfg.activeSubjectTag
+        : subjects.first;
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _addAndSelect() async {
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    final saved = await ref.read(studyConfigProvider.notifier).addSubject(text);
+    if (!mounted) return;
+    if (saved) {
+      _controller.clear();
+      setState(() => _selected = ref.read(studyConfigProvider).activeSubjectTag);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cfg = ref.watch(studyConfigProvider);
+    final subjectMins =
+        ref.watch(studyProgressProvider.select((v) => v.subjectFocusMinutes));
+    final subjects = cfg.availableSubjects;
+    if (!subjects.contains(_selected) && subjects.isNotEmpty) {
+      _selected = subjects.first;
+    }
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const StyledText(
+            "What are you focusing on?",
+            fontSize: 17,
+            fontWeight: FontWeight.bold,
+          ),
+          const SizedBox(height: 4),
+          StyledText(
+            "Time from this ${widget.modeLabel} will be added to your Statistics tab.",
+            fontSize: 12,
+            isSubtitle: true,
+          ),
+          const SizedBox(height: 12),
           Wrap(
             spacing: 8,
             runSpacing: 6,
-            children: StudyProgress.subjectTags.map((tag) {
+            children: subjects.map((tag) {
               final mins = subjectMins[tag] ?? 0;
-              final selected = cfg.activeSubjectTag == tag;
               return ChoiceChip(
-                label: Text(mins > 0 ? "$tag • ${mins}m" : tag),
-                selected: selected,
-                onSelected: (_) =>
-                    cfgNotifier.update(cfg.copyWith(activeSubjectTag: tag)),
+                label: Text(
+                  mins > 0
+                      ? "$tag • ${StudyProgress.formatMinutes(mins)}"
+                      : tag,
+                ),
+                selected: _selected == tag,
+                onSelected: (_) => setState(() => _selected = tag),
               );
             }).toList(),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _controller,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _addAndSelect(),
+                  decoration: const InputDecoration(
+                    hintText: "Add a new subject...",
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: _addAndSelect,
+                child: const Text("Add"),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(null),
+                  child: const Text("Cancel"),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: FilledButton.icon(
+                  icon: const Icon(FluentIcons.play_20_filled),
+                  label: Text("Start ${widget.modeLabel}"),
+                  onPressed: () async {
+                    final latest = ref.read(studyConfigProvider);
+                    await ref.read(studyConfigProvider.notifier).update(
+                          latest.copyWith(activeSubjectTag: _selected),
+                        );
+                    if (context.mounted) Navigator.of(context).pop(_selected);
+                  },
+                ),
+              ),
+            ],
           ),
         ],
       ),

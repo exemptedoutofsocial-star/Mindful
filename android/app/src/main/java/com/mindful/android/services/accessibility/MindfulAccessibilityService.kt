@@ -100,6 +100,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private var lastRecentsBlockElapsed = -1000L
     private var lastPowerMenuBlockElapsed = -1000L
     private var lastMultiWindowBlockElapsed = -1000L
+    private var lastShadeBlockElapsed = -1000L
+    private var lastShadeToastElapsed = -2500L
     private var bottomShieldView: android.view.View? = null
     private var blackoutShieldRequested: Boolean = false
     private lateinit var floatingToolsManager: FocusFloatingToolsManager
@@ -247,6 +249,9 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             val eventClassName = event.className?.toString().takeIf { event.eventType == TYPE_WINDOW_STATE_CHANGED }
             if (isStateOrWindows) {
                 if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, event.source)) {
+                    return
+                }
+                if (handleNotificationShadeBlockIfNeeded(eventPackageName, eventClassName)) {
                     return
                 }
                 if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
@@ -502,6 +507,83 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     "Power menu is paused during your focus session.",
                     Toast.LENGTH_SHORT
                 ).show()
+            }
+        }
+        return true
+    }
+
+    private fun handleNotificationShadeBlockIfNeeded(
+        packageName: String,
+        className: String?,
+    ): Boolean {
+        if (packageName != com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE) return false
+        if (!studyConfig.blockNotificationShadeInFocus &&
+            !studyConfig.blockNotificationShadeInPomodoro &&
+            !studyConfig.blockNotificationShadeInOffline
+        ) {
+            return false
+        }
+
+        val offlineEnforcing = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L &&
+            SharedPrefsHelper.getOfflineEmergencyPauseRemainingMs(this) <= 0L
+        val focusEnforcing = SharedPrefsHelper.isFocusSessionActive(this) && !isOnPomodoroBreakFast()
+        val pomodoroWorkActive = focusEnforcing &&
+            cachedPomodoroState?.reconcile(System.currentTimeMillis())?.phase == "work"
+        val normalFocusActive = focusEnforcing && !pomodoroWorkActive
+
+        val shouldBlock = (offlineEnforcing && studyConfig.blockNotificationShadeInOffline) ||
+            (pomodoroWorkActive && studyConfig.blockNotificationShadeInPomodoro) ||
+            (normalFocusActive && studyConfig.blockNotificationShadeInFocus)
+        if (!shouldBlock) return false
+
+        val cls = className?.lowercase().orEmpty()
+        if (cls.isEmpty()) return false
+        // Skip unrelated System UI overlays (volume, power menu, toast, recents, screenshot)
+        if (cls.contains("volume") ||
+            cls.contains("power") ||
+            cls.contains("globalactions") ||
+            cls.contains("toast") ||
+            cls.contains("keyguard") ||
+            cls.contains("recents") ||
+            cls.contains("overview") ||
+            cls.contains("quickstep") ||
+            cls.contains("screenshot") ||
+            cls.contains("collapsedstatusbar")
+        ) {
+            return false
+        }
+        val looksLikeShade = cls.contains("notificationshade") ||
+            cls.contains("notificationpanel") ||
+            cls.contains("controlcenter") ||
+            cls.contains("qspanel") ||
+            cls.contains("quicksettings") ||
+            cls.contains("shadewindow") ||
+            cls.contains("statusbarexpanded") ||
+            cls.contains("expandablenotificationrow") ||
+            cls.contains("notificationstackscroller")
+        if (!looksLikeShade) return false
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastShadeBlockElapsed < 300L) return true
+        lastShadeBlockElapsed = now
+
+        val showToast = now - lastShadeToastElapsed > 2_000L
+        if (showToast) lastShadeToastElapsed = now
+
+        metadataHandler.post {
+            if (!destroyed) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                } else {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+                if (showToast) {
+                    Toast.makeText(
+                        this@MindfulAccessibilityService,
+                        "Notification panel is blocked during this focus mode.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
         return true

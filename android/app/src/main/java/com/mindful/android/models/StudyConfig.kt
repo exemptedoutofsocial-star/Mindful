@@ -56,6 +56,12 @@ data class StudyConfig(
     val chatReopenCooldownMins: Int = 10,
     val topThreeTodosOnly: Boolean = true,
     val activeSubjectTag: String = "Class 11",
+    val customSubjects: List<String> = DEFAULT_SUBJECTS,
+
+    // Per-mode notification panel / Control Center blocking
+    val blockNotificationShadeInFocus: Boolean = false,
+    val blockNotificationShadeInPomodoro: Boolean = false,
+    val blockNotificationShadeInOffline: Boolean = false,
 
     // Morning Planner & Mandatory Anki
     val morningPlannerEnabled: Boolean = false,
@@ -104,19 +110,24 @@ data class StudyConfig(
             (previous.keepBottomBarBlockedInApps && !keepBottomBarBlockedInApps) ||
             (previous.focusBlackoutLauncherEnabled && !focusBlackoutLauncherEnabled) ||
             (previous.blockPowerMenuDuringFocus && !blockPowerMenuDuringFocus) ||
+            (previous.blockNotificationShadeInFocus && !blockNotificationShadeInFocus) ||
+            (previous.blockNotificationShadeInPomodoro && !blockNotificationShadeInPomodoro) ||
+            (previous.blockNotificationShadeInOffline && !blockNotificationShadeInOffline) ||
             (previous.autostartOnBoot && !autostartOnBoot) ||
             (previous.chatReopenCooldownEnabled && (!chatReopenCooldownEnabled ||
                 chatReopenCooldownMins < previous.chatReopenCooldownMins)) ||
             (previous.morningPlannerEnabled && (!morningPlannerEnabled ||
                 morningPlannerTod != previous.morningPlannerTod)) ||
             (previous.morningAnkiMandatory && (!morningAnkiMandatory ||
-                !previous.morningAnkiAllowlist.containsAll(morningAnkiAllowlist) ||
+                !morningAnkiAllowlist.containsAll(morningAnkiAllowlist) ||
                 ((previous.morningAnkiDeckId > 0 || previous.morningAnkiDeckName.isNotBlank()) &&
                     (morningAnkiDeckId != previous.morningAnkiDeckId ||
                         morningAnkiDeckName != previous.morningAnkiDeckName))))
     }
 
     companion object {
+        val DEFAULT_SUBJECTS = listOf("Class 11", "JLPT N4", "Error Review", "Revision")
+
         fun normalizeHandle(raw: String): String {
             val trimmed = raw.trim().lowercase(Locale.ROOT)
                 .removePrefix("https://youtube.com/")
@@ -192,6 +203,17 @@ data class StudyConfig(
                 val rawIgPackages = JsonUtils.parseStringSet(
                     obj.optJSONArray("instagramDirectPackages")?.toString()
                 ).ifEmpty { setOf(AppConstants.INSTAGRAM_PACKAGE) }
+                val rawSubjectsArr = obj.optJSONArray("customSubjects")
+                val parsedSubjects = mutableListOf<String>()
+                if (rawSubjectsArr != null) {
+                    for (i in 0 until rawSubjectsArr.length()) {
+                        val s = rawSubjectsArr.optString(i, "").trim()
+                        if (s.isNotEmpty() && parsedSubjects.none { it.equals(s, true) }) {
+                            parsedSubjects.add(s)
+                        }
+                    }
+                }
+                val subjects = if (parsedSubjects.isNotEmpty()) parsedSubjects else DEFAULT_SUBJECTS
 
                 StudyConfig(
                     youtubeStudyEnabled = obj.optBoolean("youtubeStudyEnabled", false),
@@ -244,7 +266,11 @@ data class StudyConfig(
                     chatReopenCooldownEnabled = obj.optBoolean("chatReopenCooldownEnabled", false),
                     chatReopenCooldownMins = obj.optInt("chatReopenCooldownMins", 10).coerceIn(2, 30),
                     topThreeTodosOnly = obj.optBoolean("topThreeTodosOnly", true),
-                    activeSubjectTag = obj.optString("activeSubjectTag", "Class 11").ifBlank { "Class 11" },
+                    activeSubjectTag = obj.optString("activeSubjectTag", subjects.first()).ifBlank { subjects.first() },
+                    customSubjects = subjects,
+                    blockNotificationShadeInFocus = obj.optBoolean("blockNotificationShadeInFocus", false),
+                    blockNotificationShadeInPomodoro = obj.optBoolean("blockNotificationShadeInPomodoro", false),
+                    blockNotificationShadeInOffline = obj.optBoolean("blockNotificationShadeInOffline", false),
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
                     morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60).coerceIn(0, 1439),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),

@@ -182,6 +182,12 @@ class _PomodoroTab extends ConsumerWidget {
                             context.showSnackAlert("Finish the existing Focus session before starting Pomodoro.");
                             return;
                           }
+                          final chosenSubject = await showSubjectPickerSheet(
+                            context,
+                            ref,
+                            modeLabel: 'Pomodoro',
+                          );
+                          if (chosenSubject == null || !context.mounted) return;
                           if (!await notifier.start(focus: focus) || !context.mounted) return;
                           if (focusState.focusProfile.distractingApps.isEmpty && context.mounted) {
                             context.showSnackAlert(
@@ -220,6 +226,7 @@ class _PomodoroTab extends ConsumerWidget {
                                   isFiniteSession: active.durationSecs > 0,
                                   completedWorkSeconds: completedWorkSeconds,
                                 );
+                            await ref.read(studyProgressProvider.notifier).load();
                           }
                         },
                       ),
@@ -229,10 +236,10 @@ class _PomodoroTab extends ConsumerWidget {
             ),
           ),
         ).sliver,
-        const SliverPadding(
+        const Padding(
           padding: EdgeInsets.only(bottom: 10),
-          sliver: SliverToBoxAdapter(child: SubjectFocusSummaryCard()),
-        ),
+          child: SubjectFocusSummaryCard(compact: true),
+        ).sliver,
         ContentSectionHeader(title: "Configuration").sliver,
         DefaultListTile(
           position: ItemPosition.top,
@@ -313,7 +320,7 @@ class _PomodoroTab extends ConsumerWidget {
           ),
         ).sliver,
         DefaultListTile(
-          position: ItemPosition.bottom,
+          position: ItemPosition.mid,
           titleText: "Block Home & use Blackout Launcher",
           subtitleText:
               "Redirects Home screen to Mindful's minimal launcher during focus rounds.",
@@ -331,6 +338,29 @@ class _PomodoroTab extends ConsumerWidget {
                   cfg.copyWith(
                     focusBlackoutLauncherEnabled:
                         !cfg.focusBlackoutLauncherEnabled,
+                  ),
+                );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.bottom,
+          titleText: "Block notification panel (Pomodoro)",
+          subtitleText:
+              "Auto-closes the notification shade & quick settings during Pomodoro work rounds (allowed during breaks).",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.blockNotificationShadeInPomodoro),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.blockNotificationShadeInPomodoro &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    blockNotificationShadeInPomodoro:
+                        !cfg.blockNotificationShadeInPomodoro,
                   ),
                 );
           },
@@ -444,6 +474,12 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
       }
       return;
     }
+    final chosenSubject = await showSubjectPickerSheet(
+      context,
+      ref,
+      modeLabel: 'Offline Session',
+    );
+    if (chosenSubject == null || !mounted) return;
     final cfg = ref.read(studyConfigProvider);
     await ref.read(studyConfigProvider.notifier).update(
           cfg.copyWith(offlineLearningAllowlist: _allowlist),
@@ -451,6 +487,7 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
     final res = await MethodChannelService.instance.startOfflineLearningLockout(
       durationMinutes: _durationMins,
       allowlist: _allowlist,
+      subject: chosenSubject,
     );
     if (res['error'] == 'FOCUS_ACTIVE' && mounted) {
       context.showSnackAlert(
@@ -479,6 +516,7 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
       context.showSnackAlert(context.locale.invincible_mode_snack_alert);
       return;
     }
+    await ref.read(studyProgressProvider.notifier).load();
     await _refresh();
   }
 
@@ -648,6 +686,29 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
             await ref.read(studyConfigProvider.notifier).update(
                   cfg.copyWith(
                     blockPowerMenuDuringFocus: !cfg.blockPowerMenuDuringFocus,
+                  ),
+                );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Block notification panel (Offline)",
+          subtitleText:
+              "Auto-closes the notification shade & quick settings during active Offline Learning lockouts.",
+          switchValue: ref.watch(
+            studyConfigProvider.select((v) => v.blockNotificationShadeInOffline),
+          ),
+          onPressed: () async {
+            final cfg = ref.read(studyConfigProvider);
+            if (cfg.blockNotificationShadeInOffline &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            if (!context.mounted) return;
+            await ref.read(studyConfigProvider.notifier).update(
+                  cfg.copyWith(
+                    blockNotificationShadeInOffline:
+                        !cfg.blockNotificationShadeInOffline,
                   ),
                 );
           },

@@ -661,13 +661,22 @@ class FgMethodCallHandler(
                 val allowlist = JsonUtils.parseStringSet(
                     call.argument<String>("allowlistJson") ?: "[]"
                 )
+                val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                val chosenSubject = call.argument<String>("subject")?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: cfg.activeSubjectTag
                 val durationMs = durationMinutes.coerceIn(1, 240) * 60_000L
                 val endWall = System.currentTimeMillis() + durationMs
                 val endElapsed = SystemClock.elapsedRealtime() + durationMs
                 SharedPrefsHelper.clearOfflineEmergencyPause(context)
-                SharedPrefsHelper.setOfflineLearningLockout(context, endWall, endElapsed, allowlist)
+                SharedPrefsHelper.setOfflineLearningLockout(
+                    context = context,
+                    endWallMs = endWall,
+                    endElapsedMs = endElapsed,
+                    allowlist = allowlist,
+                    durationMinutes = durationMinutes.coerceIn(1, 240),
+                    subject = chosenSubject,
+                )
                 // Auto-enable DND during Offline Learning to block distracting notifications
-                val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 if (cfg.offlineLearningAutoDnd) {
                     NotificationHelper.toggleDnd(context, DndWakeLock.OFFLINE_LEARNING, true)
                 }

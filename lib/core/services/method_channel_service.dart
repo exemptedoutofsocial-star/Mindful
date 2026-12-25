@@ -489,12 +489,15 @@ class MethodChannelService {
   Future<Map<String, dynamic>> startOfflineLearningLockout({
     required int durationMinutes,
     required List<String> allowlist,
+    String? subject,
   }) async {
     final result = await _methodChannel.invokeMapMethod<String, dynamic>(
       'startOfflineLearningLockout',
       {
         'durationMinutes': durationMinutes,
         'allowlistJson': jsonEncode(allowlist),
+        if (subject != null && subject.trim().isNotEmpty)
+          'subject': subject.trim(),
       },
     );
     return result ?? {};

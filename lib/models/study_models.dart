@@ -42,6 +42,12 @@ class StudyConfig {
   final int chatReopenCooldownMins;
   final bool topThreeTodosOnly;
   final String activeSubjectTag;
+  final List<String> customSubjects;
+
+  // Per-mode notification panel / Control Center blocking
+  final bool blockNotificationShadeInFocus;
+  final bool blockNotificationShadeInPomodoro;
+  final bool blockNotificationShadeInOffline;
 
   final bool morningPlannerEnabled;
   final int morningPlannerTod;
@@ -50,6 +56,16 @@ class StudyConfig {
   final int morningAnkiDeckId;
   final int morningAnkiDurationMins;
   final List<String> morningAnkiAllowlist;
+
+  static const List<String> defaultSubjects = [
+    'Class 11',
+    'JLPT N4',
+    'Error Review',
+    'Revision',
+  ];
+
+  List<String> get availableSubjects =>
+      customSubjects.isNotEmpty ? customSubjects : defaultSubjects;
 
   const StudyConfig({
     this.youtubeStudyEnabled = false,
@@ -88,6 +104,10 @@ class StudyConfig {
     this.chatReopenCooldownMins = 10,
     this.topThreeTodosOnly = true,
     this.activeSubjectTag = 'Class 11',
+    this.customSubjects = defaultSubjects,
+    this.blockNotificationShadeInFocus = false,
+    this.blockNotificationShadeInPomodoro = false,
+    this.blockNotificationShadeInOffline = false,
     this.morningPlannerEnabled = false,
     this.morningPlannerTod = 7 * 60,
     this.morningAnkiMandatory = false,
@@ -134,6 +154,10 @@ class StudyConfig {
     int? chatReopenCooldownMins,
     bool? topThreeTodosOnly,
     String? activeSubjectTag,
+    List<String>? customSubjects,
+    bool? blockNotificationShadeInFocus,
+    bool? blockNotificationShadeInPomodoro,
+    bool? blockNotificationShadeInOffline,
     bool? morningPlannerEnabled,
     int? morningPlannerTod,
     bool? morningAnkiMandatory,
@@ -201,6 +225,13 @@ class StudyConfig {
             chatReopenCooldownMins ?? this.chatReopenCooldownMins,
         topThreeTodosOnly: topThreeTodosOnly ?? this.topThreeTodosOnly,
         activeSubjectTag: activeSubjectTag ?? this.activeSubjectTag,
+        customSubjects: customSubjects ?? this.customSubjects,
+        blockNotificationShadeInFocus:
+            blockNotificationShadeInFocus ?? this.blockNotificationShadeInFocus,
+        blockNotificationShadeInPomodoro: blockNotificationShadeInPomodoro ??
+            this.blockNotificationShadeInPomodoro,
+        blockNotificationShadeInOffline: blockNotificationShadeInOffline ??
+            this.blockNotificationShadeInOffline,
         morningPlannerEnabled:
             morningPlannerEnabled ?? this.morningPlannerEnabled,
         morningPlannerTod: morningPlannerTod ?? this.morningPlannerTod,
@@ -249,6 +280,10 @@ class StudyConfig {
         'chatReopenCooldownMins': chatReopenCooldownMins,
         'topThreeTodosOnly': topThreeTodosOnly,
         'activeSubjectTag': activeSubjectTag,
+        'customSubjects': customSubjects,
+        'blockNotificationShadeInFocus': blockNotificationShadeInFocus,
+        'blockNotificationShadeInPomodoro': blockNotificationShadeInPomodoro,
+        'blockNotificationShadeInOffline': blockNotificationShadeInOffline,
         'morningPlannerEnabled': morningPlannerEnabled,
         'morningPlannerTod': morningPlannerTod,
         'morningAnkiMandatory': morningAnkiMandatory,
@@ -322,10 +357,17 @@ class StudyConfig {
         chatReopenCooldownMins:
             ((map['chatReopenCooldownMins'] as num?)?.toInt() ?? 10).clamp(2, 30).toInt(),
         topThreeTodosOnly: map['topThreeTodosOnly'] as bool? ?? true,
+        customSubjects: _parseSubjects(map['customSubjects']),
         activeSubjectTag:
             (map['activeSubjectTag'] as String?)?.trim().isNotEmpty == true
                 ? (map['activeSubjectTag'] as String).trim()
-                : 'Class 11',
+                : _parseSubjects(map['customSubjects']).first,
+        blockNotificationShadeInFocus:
+            map['blockNotificationShadeInFocus'] as bool? ?? false,
+        blockNotificationShadeInPomodoro:
+            map['blockNotificationShadeInPomodoro'] as bool? ?? false,
+        blockNotificationShadeInOffline:
+            map['blockNotificationShadeInOffline'] as bool? ?? false,
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
         morningPlannerTod: (map['morningPlannerTod'] as int? ?? 7 * 60).clamp(0, 1439).toInt(),
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,
@@ -338,6 +380,18 @@ class StudyConfig {
     } catch (_) {
       return const StudyConfig();
     }
+  }
+
+  static List<String> _parseSubjects(dynamic raw) {
+    if (raw is! List) return defaultSubjects;
+    final out = <String>[];
+    for (final item in raw) {
+      final s = item?.toString().trim() ?? '';
+      if (s.isNotEmpty && !out.any((e) => e.toLowerCase() == s.toLowerCase())) {
+        out.add(s);
+      }
+    }
+    return out.isNotEmpty ? out : defaultSubjects;
   }
 }
 
@@ -732,6 +786,17 @@ class StudyProgress {
 
   int get level => (xpTotal ~/ 100) + 1;
   int get xpIntoLevel => xpTotal % 100;
+  int get totalSubjectFocusMinutes =>
+      subjectFocusMinutes.values.fold(0, (sum, mins) => sum + (mins > 0 ? mins : 0));
+
+  static String formatMinutes(int minutes) {
+    final safe = minutes < 0 ? 0 : minutes;
+    final h = safe ~/ 60;
+    final m = safe % 60;
+    if (h == 0) return '${m}m';
+    if (m == 0) return '${h}h';
+    return '${h}h ${m}m';
+  }
 
   int settingsEditsToday(String todayKey) =>
       settingsEditsDateKey == todayKey ? settingsEditsCount : 0;

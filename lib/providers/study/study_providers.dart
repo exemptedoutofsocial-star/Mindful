@@ -36,6 +36,7 @@ class StudyConfigNotifier extends StateNotifier<StudyConfig> {
       if (saved && state.settingsEditCooldownEnabled && next.settingsEditCooldownEnabled) {
         final onlyHarmlessUiChanged =
             state.activeSubjectTag != next.activeSubjectTag ||
+            state.customSubjects.join('|') != next.customSubjects.join('|') ||
             state.topThreeTodosOnly != next.topThreeTodosOnly ||
             state.ifThenCue != next.ifThenCue;
         if (!onlyHarmlessUiChanged) {
@@ -58,6 +59,36 @@ class StudyConfigNotifier extends StateNotifier<StudyConfig> {
       onError: (Object error, StackTrace stackTrace) {},
     );
     return operation;
+  }
+
+  Future<bool> addSubject(String rawName) async {
+    final name = rawName.trim();
+    if (name.isEmpty) return false;
+    await _ready;
+    final current = List<String>.from(state.availableSubjects);
+    final existingIdx =
+        current.indexWhere((e) => e.toLowerCase() == name.toLowerCase());
+    if (existingIdx >= 0) {
+      return update(state.copyWith(activeSubjectTag: current[existingIdx]));
+    }
+    if (current.length >= 20) return false;
+    current.add(name);
+    return update(
+      state.copyWith(customSubjects: current, activeSubjectTag: name),
+    );
+  }
+
+  Future<bool> removeSubject(String name) async {
+    await _ready;
+    final current = List<String>.from(state.availableSubjects);
+    if (current.length <= 1) return false;
+    final next = current.where((e) => e != name).toList();
+    if (next.length == current.length || next.isEmpty) return false;
+    final nextActive =
+        state.activeSubjectTag == name ? next.first : state.activeSubjectTag;
+    return update(
+      state.copyWith(customSubjects: next, activeSubjectTag: nextActive),
+    );
   }
 }
 

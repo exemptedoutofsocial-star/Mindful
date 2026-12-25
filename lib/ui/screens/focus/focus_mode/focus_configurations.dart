@@ -183,6 +183,36 @@ class FocusConfigurations extends ConsumerWidget {
                 },
               ),
 
+              /// Block notification panel / Control Center during Focus Mode
+              DefaultListTile(
+                position: ItemPosition.mid,
+                switchValue: studyCfg.blockNotificationShadeInFocus,
+                titleText: "Block notification panel (Focus Mode)",
+                subtitleText:
+                    "Auto-closes the notification shade & quick settings during normal Focus sessions.",
+                onPressed: () async {
+                  if (studyCfg.blockNotificationShadeInFocus) {
+                    await ref.read(parentalControlsProvider.notifier).init();
+                    final restricted = await MethodChannelService.instance
+                        .isInvincibleModeRestrictingNow();
+                    if (!context.mounted) return;
+                    if (restricted) {
+                      context.showSnackAlert(
+                        context.locale.invincible_mode_snack_alert,
+                      );
+                      return;
+                    }
+                  }
+                  final latest = ref.read(studyConfigProvider);
+                  await ref.read(studyConfigProvider.notifier).update(
+                        latest.copyWith(
+                          blockNotificationShadeInFocus:
+                              !latest.blockNotificationShadeInFocus,
+                        ),
+                      );
+                },
+              ),
+
               /// Floating draggable timer bubble
               DefaultListTile(
                 position: ItemPosition.mid,

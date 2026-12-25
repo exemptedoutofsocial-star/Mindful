@@ -52,6 +52,9 @@ object SharedPrefsHelper {
     private const val PREF_KEY_OFFLINE_END_ELAPSED = "offlineLearningEndElapsedMs"
     private const val PREF_KEY_OFFLINE_ALLOWLIST = "offlineLearningAllowlist"
     private const val PREF_KEY_OFFLINE_BOOT_COUNT = "offlineLearningBootCount"
+    private const val PREF_KEY_OFFLINE_START_WALL = "offlineLearningStartWallMs"
+    private const val PREF_KEY_OFFLINE_PLANNED_MINS = "offlineLearningPlannedMins"
+    private const val PREF_KEY_OFFLINE_SUBJECT = "offlineLearningSubject"
     private const val PREF_KEY_OFFLINE_PAUSE_END_WALL = "offlinePauseEndWallMs"
     private const val PREF_KEY_OFFLINE_PAUSE_END_ELAPSED = "offlinePauseEndElapsedMs"
     private const val PREF_KEY_OFFLINE_PAUSE_BOOT = "offlinePauseBootCount"
@@ -413,6 +416,8 @@ object SharedPrefsHelper {
         endWallMs: Long,
         endElapsedMs: Long,
         allowlist: Set<String>,
+        durationMinutes: Int = 0,
+        subject: String = "",
     ) {
         checkAndInitializeUniquePrefs(context)
         val arr = JSONArray()
@@ -421,16 +426,54 @@ object SharedPrefsHelper {
             .putLong(PREF_KEY_OFFLINE_END_WALL, endWallMs)
             .putLong(PREF_KEY_OFFLINE_END_ELAPSED, endElapsedMs)
             .putInt(PREF_KEY_OFFLINE_BOOT_COUNT, getBootCount(context))
+            .putLong(PREF_KEY_OFFLINE_START_WALL, System.currentTimeMillis())
+            .putInt(PREF_KEY_OFFLINE_PLANNED_MINS, durationMinutes.coerceAtLeast(0))
+            .putString(PREF_KEY_OFFLINE_SUBJECT, subject.trim())
             .putString(PREF_KEY_OFFLINE_ALLOWLIST, arr.toString())
             .apply()
     }
 
+    @Synchronized
     fun clearOfflineLearningLockout(context: Context) {
         checkAndInitializeUniquePrefs(context)
+        val startWall = mUniquePrefs!!.getLong(PREF_KEY_OFFLINE_START_WALL, 0L)
+        val plannedMins = mUniquePrefs!!.getInt(PREF_KEY_OFFLINE_PLANNED_MINS, 0)
+        val subject = mUniquePrefs!!.getString(PREF_KEY_OFFLINE_SUBJECT, "")?.trim().orEmpty()
         mUniquePrefs!!.edit()
             .putLong(PREF_KEY_OFFLINE_END_WALL, 0L)
             .putLong(PREF_KEY_OFFLINE_END_ELAPSED, 0L)
+            .putLong(PREF_KEY_OFFLINE_START_WALL, 0L)
+            .putInt(PREF_KEY_OFFLINE_PLANNED_MINS, 0)
+            .putString(PREF_KEY_OFFLINE_SUBJECT, "")
             .apply()
+        if (startWall > 0L) {
+            val rawElapsedMins = ((System.currentTimeMillis() - startWall) / 60_000L).toInt()
+            val loggedMins = if (plannedMins > 0) {
+                rawElapsedMins.coerceIn(0, plannedMins)
+            } else {
+                rawElapsedMins.coerceAtLeast(0)
+            }
+            if (loggedMins >= 1) {
+                val safeSubject = subject.ifBlank { "Study" }
+                recordSubjectFocusMinutes(context, safeSubject, loggedMins)
+            }
+        }
+    }
+
+    @Synchronized
+    fun recordSubjectFocusMinutes(context: Context, rawSubject: String, minutes: Int): Boolean {
+        val subject = rawSubject.trim()
+        if (subject.isEmpty() || minutes <= 0) return false
+        checkAndInitializeListenablePrefs(context)
+        return runCatching {
+            val existing = mListenablePrefs!!.getString(PREF_KEY_STUDY_PROGRESS, "{}") ?: "{}"
+            val obj = if (existing.isBlank() || existing == "{}") JSONObject() else JSONObject(existing)
+            val subjectsObj = obj.optJSONObject("subjectFocusMinutes") ?: JSONObject()
+            subjectsObj.put(subject, subjectsObj.optInt(subject, 0) + minutes)
+            obj.put("subjectFocusMinutes", subjectsObj)
+            mListenablePrefs!!.edit().putString(PREF_KEY_STUDY_PROGRESS, obj.toString()).apply()
+            true
+        }.getOrDefault(false)
     }
 
     fun getOfflineLearningEndWallMs(context: Context): Long {

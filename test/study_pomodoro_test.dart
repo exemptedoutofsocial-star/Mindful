@@ -250,4 +250,38 @@ void main() {
     expect(prog.settingsEditsToday('2026-12-24'), 2);
     expect(prog.settingsEditsToday('2026-12-25'), 0);
   });
+
+  test('customSubjects, notification shade block flags, and total study time helpers', () {
+    const cfg = StudyConfig(
+      customSubjects: ['Physics', 'Maths', 'JLPT N4'],
+      activeSubjectTag: 'Physics',
+      blockNotificationShadeInFocus: true,
+      blockNotificationShadeInPomodoro: false,
+      blockNotificationShadeInOffline: true,
+    );
+    final decoded = StudyConfig.fromJsonString(jsonEncode(cfg.toJson()));
+    expect(decoded.customSubjects, ['Physics', 'Maths', 'JLPT N4']);
+    expect(decoded.availableSubjects, ['Physics', 'Maths', 'JLPT N4']);
+    expect(decoded.activeSubjectTag, 'Physics');
+    expect(decoded.blockNotificationShadeInFocus, isTrue);
+    expect(decoded.blockNotificationShadeInPomodoro, isFalse);
+    expect(decoded.blockNotificationShadeInOffline, isTrue);
+
+    // Fallback and deduplication when malformed/empty
+    final fallback = StudyConfig.fromJsonString('{"customSubjects":["", "  "]}');
+    expect(fallback.availableSubjects, StudyConfig.defaultSubjects);
+    final dedup = StudyConfig.fromJsonString(
+      '{"customSubjects":["Physics","physics","Kanji"]}',
+    );
+    expect(dedup.customSubjects, ['Physics', 'Kanji']);
+
+    const progress = StudyProgress(
+      subjectFocusMinutes: {'Physics': 75, 'Kanji': 45, 'Old': 10},
+    );
+    expect(progress.totalSubjectFocusMinutes, 130);
+    expect(StudyProgress.formatMinutes(0), '0m');
+    expect(StudyProgress.formatMinutes(45), '45m');
+    expect(StudyProgress.formatMinutes(60), '1h');
+    expect(StudyProgress.formatMinutes(130), '2h 10m');
+  });
 }

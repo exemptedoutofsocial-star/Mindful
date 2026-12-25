@@ -28,6 +28,7 @@ import 'package:mindful/ui/common/sliver_tabs_bottom_padding.dart';
 import 'package:mindful/ui/common/styled_text.dart';
 import 'package:mindful/ui/screens/focus/focus_mode/focus_distracting_apps_list.dart';
 import 'package:mindful/ui/screens/focus/focus_mode/focus_configurations.dart';
+import 'package:mindful/ui/screens/study/study_wellness_widgets.dart';
 import 'package:slide_action/slide_action.dart';
 
 class TabFocus extends StatelessWidget {
@@ -128,6 +129,13 @@ class TabFocus extends StatelessWidget {
       );
       return;
     }
+
+    final chosenSubject = await showSubjectPickerSheet(
+      context,
+      ref,
+      modeLabel: 'Focus Session',
+    );
+    if (chosenSubject == null || !context.mounted) return;
 
     await ref.read(focusModeProvider.notifier).startNewSession();
 

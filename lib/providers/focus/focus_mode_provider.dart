@@ -286,31 +286,41 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       await _dynamicDao.updateFocusSessionById(updatedSession);
 
       state = state.removeActiveSession();
+      final completedMinutes = validDuration ~/ 60;
       if (isTheSessionSuccessful) {
         _incrementOrResetStreaks();
-        _awardFocusCompletionXp(validDuration ~/ 60);
+        _recordFocusProgress(completedMinutes, awardBonusXp: true);
         _sessionSuccessCallback?.call();
+      } else if (completedMinutes >= 1) {
+        _recordFocusProgress(completedMinutes, awardBonusXp: false);
       }
     } finally {
       _finishingSession = false;
     }
   }
 
-  Future<void> _awardFocusCompletionXp(int completedMinutes) async {
+  Future<void> _recordFocusProgress(
+    int completedMinutes, {
+    required bool awardBonusXp,
+  }) async {
     try {
       final cfgRaw = await MethodChannelService.instance.getStudyConfigJson();
       final cfg = StudyConfig.fromJsonString(cfgRaw);
       final raw = await MethodChannelService.instance.getStudyProgressJson();
-      final next = StudyProgress.fromJsonString(raw)
-          .withCompassionateActivity(DateTime.now());
+      final base = StudyProgress.fromJsonString(raw);
+      final next = awardBonusXp
+          ? base.withCompassionateActivity(DateTime.now())
+          : base;
       final subjectMap = Map<String, int>.from(next.subjectFocusMinutes);
       if (completedMinutes > 0) {
-        final key = cfg.activeSubjectTag.isEmpty ? 'Class 11' : cfg.activeSubjectTag;
+        final key = cfg.activeSubjectTag.trim().isNotEmpty
+            ? cfg.activeSubjectTag.trim()
+            : cfg.availableSubjects.first;
         subjectMap[key] = (subjectMap[key] ?? 0) + completedMinutes;
       }
       final updated = next
           .copyWith(
-            xpTotal: next.xpTotal + 25,
+            xpTotal: awardBonusXp ? next.xpTotal + 25 : next.xpTotal,
             subjectFocusMinutes: subjectMap,
           )
           .withUnlockedRewards();
