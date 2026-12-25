@@ -119,6 +119,69 @@ jobs:
           path: ~/.android/debug.keystore
           key: mindful-debug-keystore-v1
 
+      - name: Restore and cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle*', 'pubspec.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Configure Gradle Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-central-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def gcsMirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+          def prependMirror = { repoHandler ->
+              if (repoHandler == null) return
+              try {
+                  def existing = repoHandler.find {
+                      it instanceof MavenArtifactRepository &&
+                          it.url.toString().startsWith(gcsMirrorUrl)
+                  }
+                  if (existing == null) {
+                      def mirror = repoHandler.maven {
+                          name = 'GoogleMavenCentralMirror'
+                          url = URI.create(gcsMirrorUrl)
+                      }
+                      repoHandler.remove(mirror)
+                      repoHandler.add(0, mirror)
+                  } else if (repoHandler.indexOf(existing) > 0) {
+                      repoHandler.remove(existing)
+                      repoHandler.add(0, existing)
+                  }
+              } catch (ignored) {
+                  // Leave read-only repository containers unchanged.
+              }
+          }
+
+          gradle.beforeSettings { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              prependMirror(settings.buildscript.repositories)
+          }
+
+          gradle.settingsEvaluated { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+              prependMirror(settings.buildscript.repositories)
+              prependMirror(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.beforeProject { project ->
+              prependMirror(project.buildscript.repositories)
+              prependMirror(project.repositories)
+          }
+
+          gradle.afterProject { project ->
+              prependMirror(project.buildscript.repositories)
+              prependMirror(project.repositories)
+          }
+          EOF
+
       - name: Build Release APK
         # Explicitly sign release APK with the verified persistent key so future releases update in-place.
         env:
@@ -127,8 +190,21 @@ jobs:
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
         run: |
+          set -euo pipefail
           BUILD_NUM=$((120 + GITHUB_RUN_NUMBER))
-          flutter build apk --release --no-pub --build-number="$BUILD_NUM"
+          log_file="$RUNNER_TEMP/flutter-build.log"
+          for attempt in 1 2 3; do
+            if flutter build apk --release --no-pub --build-number="$BUILD_NUM" 2>&1 | tee "$log_file"; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]] && grep -qE "status code 429|Too Many Requests|downloading artifacts from the network" "$log_file"; then
+              wait_secs=$((attempt * 20))
+              echo "::warning::Gradle hit a transient download/429 error on attempt ${attempt}; retrying in ${wait_secs}s..."
+              sleep "$wait_secs"
+              continue
+            fi
+            exit 1
+          done
 
       - name: Verify Kotlin release compilation
         working-directory: android
