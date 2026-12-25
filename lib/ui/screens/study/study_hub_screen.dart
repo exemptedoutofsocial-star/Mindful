@@ -1393,8 +1393,8 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
           position: ItemPosition.top,
           titleText: "Enable YouTube Channel Filter",
           subtitleText: isBlocklistMode
-              ? "Blocklist mode: pause and exit only the specific channels you block."
-              : "Allowlist mode: allow only approved study channels and pause everything else.",
+              ? "Blocklist mode: stops blocked channels across videos, Shorts & mini-players and returns to Search (without exiting YouTube)."
+              : "Allowlist mode: allows only approved channels across videos & Shorts, returning blocked channels to Search.",
           switchValue: cfg.youtubeStudyEnabled,
           onPressed: () async {
             if (cfg.youtubeStudyEnabled &&

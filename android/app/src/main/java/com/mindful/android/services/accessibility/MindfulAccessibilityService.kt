@@ -111,6 +111,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private var lastShadeToastElapsed = -2500L
     private var lastPipBlockElapsed = -2000L
     private var lastPipToastElapsed = -3000L
+    private var lastYoutubeExitElapsed = -1500L
     private val pipRetryRunnable = Runnable {
         if (!destroyed) handleYoutubePipIfNeeded(isRetry = true)
     }
@@ -160,6 +161,73 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         }
     }
 
+    /**
+     * Stops the blocked video/Short and navigates straight back to YouTube Search
+     * **without** calling GLOBAL_ACTION_BACK out of the YouTube app.
+     */
+    private fun exitYoutubeVideoToSearch(packageName: String, message: String?) {
+        metadataHandler.post {
+            if (destroyed) return@post
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastYoutubeExitElapsed < 750L) return@post
+            lastYoutubeExitElapsed = now
+
+            // Always halt playback first so audio & mini-player stop cleanly
+            val ytPkgs = studyYoutubePackages.ifEmpty { setOf(packageName, YOUTUBE_PACKAGE) }
+            if (::youtubeMediaSessionMonitor.isInitialized) {
+                youtubeMediaSessionMonitor.stopActiveYoutubePlayback(ytPkgs)
+            }
+
+            if (lastForegroundPackage != packageName) {
+                // Outside YouTube (e.g. PiP floating window): dismiss PiP and stay in current app.
+                handleYoutubePipIfNeeded(forceRestricted = true)
+            } else {
+                val root = rootInActiveWindow?.takeIf { it.packageName?.toString() == packageName }
+                val onSearch = root != null && studyContentManager.isYoutubeSearchSurface(root, packageName)
+                val onPlayer = root != null && studyContentManager.isYoutubeWatchOrShortsOpen(root, packageName)
+
+                if (onSearch && !onPlayer) {
+                    // Already on Search: just dismiss any mini-player; never press Back!
+                    studyContentManager.dismissYoutubeMiniPlayer(root, packageName)
+                } else {
+                    // Exit video/Short straight into YouTube Search inside the same app.
+                    val openedSearch = studyContentManager.openYoutubeSearch(root, packageName)
+                    if (!openedSearch && root != null) {
+                        // Try collapsing the player / dismissing mini-player inside YouTube (never exit app).
+                        val collapsed = studyContentManager.collapseYoutubePlayer(root, packageName)
+                        if (!collapsed) {
+                            studyContentManager.dismissYoutubeMiniPlayer(root, packageName)
+                        }
+                    }
+                    // Follow-up pass after transition: close any lingering in-app mini-player
+                    // and redirect player/Home -> Search if YouTube hasn't reached Search yet.
+                    metadataHandler.postDelayed({
+                        if (destroyed || lastForegroundPackage != packageName) return@postDelayed
+                        val afterRoot = rootInActiveWindow?.takeIf { it.packageName?.toString() == packageName }
+                            ?: return@postDelayed
+                        if (::youtubeMediaSessionMonitor.isInitialized) {
+                            youtubeMediaSessionMonitor.stopActiveYoutubePlayback(ytPkgs)
+                        }
+                        studyContentManager.dismissYoutubeMiniPlayer(afterRoot, packageName)
+                        val stillInPlayer = studyContentManager.isYoutubeWatchOrShortsOpen(afterRoot, packageName)
+                        val onSearchNow = studyContentManager.isYoutubeSearchSurface(afterRoot, packageName)
+                        if (!onSearchNow && (stillInPlayer || (studyConfig.youtubeBlockHomeScreen &&
+                                studyContentManager.isYoutubeHomeFeedOpen(afterRoot, packageName)))
+                        ) {
+                            studyContentManager.openYoutubeSearch(afterRoot, packageName)
+                        }
+                    }, 420L)
+                }
+            }
+
+            Toast.makeText(
+                this@MindfulAccessibilityService,
+                message ?: "Blocked by YouTube Study Mode — returning to Search.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         activeInstanceRef = java.lang.ref.WeakReference(this)
@@ -175,34 +243,26 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         youtubeMediaSessionMonitor = YoutubeMediaSessionMonitor(
             context = this,
             onBlockedPlayback = { channelLabel, pkg ->
-                metadataHandler.post {
-                    if (destroyed) return@post
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastBlockElapsed < 700L) return@post
-                    lastBlockElapsed = now
-                    val msg = if (studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST) {
-                        "Blocked '$channelLabel' — YouTube blocked channel."
-                    } else {
-                        "Blocked '$channelLabel' — not on YouTube Study allowlist."
-                    }
-                    // Only navigate back if YouTube is foreground; if outside YouTube (e.g. PiP mini-player),
-                    // stop playback and dismiss the floating PiP window too.
-                    if (lastForegroundPackage == pkg) {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    } else {
-                        handleYoutubePipIfNeeded(forceRestricted = true)
-                    }
-                    Toast.makeText(
-                        this@MindfulAccessibilityService,
-                        msg,
-                        Toast.LENGTH_LONG
-                    ).show()
+                val msg = if (studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST) {
+                    "Blocked '$channelLabel' — returning to Search."
+                } else {
+                    "Blocked '$channelLabel' — not on YouTube Study allowlist."
                 }
+                exitYoutubeVideoToSearch(pkg, msg)
             }
         )
         studyContentManager = StudyContentManager(
             context = this,
-            onBlocked = { _, detail -> goBackWithToast(customMessage = detail) },
+            onBlocked = { reason, detail ->
+                if (reason.startsWith("YOUTUBE_STUDY")) {
+                    val targetPkg = processingTarget.get()?.packageName
+                        ?: lastForegroundPackage.takeIf { it in studyYoutubePackages }
+                        ?: YOUTUBE_PACKAGE
+                    exitYoutubeVideoToSearch(targetPkg, detail)
+                } else {
+                    goBackWithToast(customMessage = detail)
+                }
+            },
             onMetadataPending = { target ->
                 metadataHandler.post {
                     if (!destroyed && retryPackage != target) {

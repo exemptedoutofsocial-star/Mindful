@@ -28,7 +28,7 @@ class StudyContentManager(
         private const val MAX_BFS_NODES = 280
         private const val FULLSCREEN_APPROVAL_TTL_MS = 30L * 60L * 1000L
 
-        // Known YouTube channel/owner view IDs (legacy + modern + forks like ReVanced/NewPipe/SmartTube)
+        // Known YouTube channel/owner view IDs (legacy + modern + Shorts + forks like ReVanced/NewPipe/SmartTube)
         private val YOUTUBE_OWNER_VIEW_IDS = listOf(
             "channel_handle",
             "channel_id",
@@ -45,6 +45,16 @@ class StudyContentManager(
             "watch_metadata_owner",
             "author",
             "uploader",
+            "reel_channel_name",
+            "reel_player_header",
+            "reel_metadata_view",
+            "reel_multi_format_link",
+        )
+        private val YOUTUBE_SHORTS_VIEW_IDS = listOf(
+            "reel_player_underlay",
+            "reel_recycler",
+            "reel_player_page_container",
+            "reel_player_overlay_container",
         )
         private val YOUTUBE_AD_VIEW_IDS = listOf(
             "ad_badge",
@@ -58,6 +68,15 @@ class StudyContentManager(
             "title",
             "video_title",
             "player_video_title_view",
+            "reel_title",
+            "reel_player_page_header",
+        )
+        private val YOUTUBE_MINIPLAYER_DISMISS_IDS = listOf(
+            "modern_miniplayer_close",
+            "miniplayer_close_button",
+            "mini_player_dismiss_button",
+            "floaty_close_button",
+            "close_button",
         )
         private val YOUTUBE_EXCLUDED_ID_HINTS = listOf(
             "comment",
@@ -133,7 +152,7 @@ class StudyContentManager(
                 .any { it.isVisibleToUser }
         }.getOrDefault(false)
 
-    private fun isYoutubeSearchSurface(node: AccessibilityNodeInfo, packageName: String): Boolean {
+    fun isYoutubeSearchSurface(node: AccessibilityNodeInfo, packageName: String): Boolean {
         val searchIds = listOf("search_edit_text", "search_results", "search_box", "voice_search")
         if (searchIds.any { hasVisibleViewId(node, packageName, it) }) return true
         return runCatching {
@@ -157,7 +176,179 @@ class StudyContentManager(
         }.getOrDefault(false)
     }
 
-    private fun isYoutubeHomeFeedOpen(node: AccessibilityNodeInfo, packageName: String): Boolean {
+    fun isYoutubeShortsOpen(node: AccessibilityNodeInfo, packageName: String): Boolean =
+        YOUTUBE_SHORTS_VIEW_IDS.any { hasVisibleViewId(node, packageName, it) }
+
+    fun isYoutubeWatchOrShortsOpen(node: AccessibilityNodeInfo, packageName: String): Boolean =
+        isYoutubeShortsOpen(node, packageName) ||
+            hasVisibleViewId(node, packageName, "watch_player") ||
+            hasVisibleViewId(node, packageName, "player_view")
+
+    fun dismissYoutubeMiniPlayer(node: AccessibilityNodeInfo?, packageName: String): Boolean {
+        val root = node ?: return false
+        return runCatching {
+            for (id in YOUTUBE_MINIPLAYER_DISMISS_IDS) {
+                val btn = root.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .firstOrNull { it.isVisibleToUser && it.isClickable }
+                if (btn != null && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return@runCatching true
+                }
+            }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 120) {
+                val cur = queue.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser) continue
+                val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val isMiniClose = desc == "close miniplayer" ||
+                    desc == "dismiss miniplayer" ||
+                    desc == "close player" ||
+                    desc == "dismiss video"
+                if (isMiniClose) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@runCatching true
+                    }
+                    val parent = cur.parent
+                    if (parent != null && parent.isClickable &&
+                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ) {
+                        return@runCatching true
+                    }
+                }
+                val count = cur.childCount.coerceAtMost(16)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    /** Tries to collapse/minimize a fullscreen video or close a Short inside YouTube without closing the app. */
+    fun collapseYoutubePlayer(node: AccessibilityNodeInfo?, packageName: String): Boolean {
+        val root = node ?: return false
+        return runCatching {
+            val collapseIds = listOf(
+                "player_collapse_button",
+                "collapse_button",
+                "reel_player_back_button",
+                "back_button",
+                "navigation_up",
+            )
+            for (id in collapseIds) {
+                val btn = root.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .firstOrNull { it.isVisibleToUser && it.isClickable }
+                if (btn != null && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return@runCatching true
+                }
+            }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 120) {
+                val cur = queue.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser) continue
+                val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val isCollapse = desc == "minimize" ||
+                    desc == "collapse" ||
+                    desc == "exit fullscreen" ||
+                    desc == "navigate up"
+                if (isCollapse) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@runCatching true
+                    }
+                    val parent = cur.parent
+                    if (parent != null && parent.isClickable &&
+                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ) {
+                        return@runCatching true
+                    }
+                }
+                val count = cur.childCount.coerceAtMost(16)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Navigates inside YouTube straight to Search without pressing BACK out of the app.
+     * Returns `true` if a Search button click or Search intent succeeded.
+     */
+    fun openYoutubeSearch(node: AccessibilityNodeInfo?, packageName: String): Boolean {
+        // Strategy 1: Tap YouTube's visible Search button directly (works on Home, Watch & Shorts)
+        val clickedSearch = if (node != null) {
+            runCatching {
+                val searchButtonIds = listOf("menu_search", "search_button", "search_icon", "toolbar_search")
+                for (id in searchButtonIds) {
+                    val btn = node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                        .firstOrNull { it.isVisibleToUser && it.isClickable }
+                    if (btn != null && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@runCatching true
+                    }
+                }
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                queue.add(node)
+                var visited = 0
+                while (queue.isNotEmpty() && visited < 180) {
+                    val cur = queue.removeFirst()
+                    visited++
+                    if (!cur.isVisibleToUser) continue
+                    val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                    if (desc == "search" || desc == "search youtube") {
+                        if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            return@runCatching true
+                        }
+                        val parent = cur.parent
+                        if (parent != null && parent.isClickable &&
+                            parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        ) {
+                            return@runCatching true
+                        }
+                    }
+                    val count = cur.childCount.coerceAtMost(18)
+                    for (i in 0 until count) {
+                        cur.getChild(i)?.let { queue.addLast(it) }
+                    }
+                }
+                false
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        if (clickedSearch) {
+            Log.d(TAG, "openYoutubeSearch: Tapped Search button")
+            return true
+        }
+
+        // Strategy 2: Open YouTube Search intent directly (stays inside YouTube!)
+        val launchedSearch = runCatching {
+            val searchIntent = android.content.Intent(android.content.Intent.ACTION_SEARCH).apply {
+                setPackage(packageName)
+                addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            if (searchIntent.resolveActivity(context.packageManager) == null) return@runCatching false
+            context.startActivity(searchIntent)
+            true
+        }.getOrDefault(false)
+
+        if (launchedSearch) {
+            Log.d(TAG, "openYoutubeSearch: Launched ACTION_SEARCH intent")
+            return true
+        }
+        return false
+    }
+
+    fun isYoutubeHomeFeedOpen(node: AccessibilityNodeInfo, packageName: String): Boolean {
         val hasPivotBar = hasVisibleViewId(node, packageName, "pivot_bar") ||
             hasVisibleViewId(node, packageName, "bottom_bar")
         if (!hasPivotBar) return false
@@ -194,60 +385,7 @@ class StudyContentManager(
         if (now - lastHomeRedirectMs < 1_400L) return true
         lastHomeRedirectMs = now
 
-        // Strategy 1: Tap YouTube's visible Search button directly
-        val clickedSearch = runCatching {
-            val searchButtonIds = listOf("menu_search", "search_button", "search_icon", "toolbar_search")
-            for (id in searchButtonIds) {
-                val btn = node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
-                    .firstOrNull { it.isVisibleToUser && it.isClickable }
-                if (btn != null && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return@runCatching true
-                }
-            }
-            // Fallback BFS for contentDescription == "Search"
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(node)
-            var visited = 0
-            while (queue.isNotEmpty() && visited < 160) {
-                val cur = queue.removeFirst()
-                visited++
-                if (!cur.isVisibleToUser) continue
-                val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                if (desc == "search" || desc == "search youtube") {
-                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        return@runCatching true
-                    }
-                    val parent = cur.parent
-                    if (parent != null && parent.isClickable &&
-                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    ) {
-                        return@runCatching true
-                    }
-                }
-                val count = cur.childCount.coerceAtMost(18)
-                for (i in 0 until count) {
-                    cur.getChild(i)?.let { queue.addLast(it) }
-                }
-            }
-            false
-        }.getOrDefault(false)
-
-        if (clickedSearch) {
-            Log.d(TAG, "redirectYoutubeHomeToSearch: Tapped Search button")
-            return true
-        }
-
-        // Strategy 2: Open YouTube Search intent directly
-        val launchedSearch = runCatching {
-            val searchIntent = android.content.Intent(android.content.Intent.ACTION_SEARCH).apply {
-                setPackage(packageName)
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(searchIntent)
-            true
-        }.getOrDefault(false)
-
-        if (!launchedSearch) {
+        if (!openYoutubeSearch(node, packageName)) {
             onBlocked(
                 "YOUTUBE_STUDY_HOME",
                 "YouTube Home feed is blocked in Study Mode. Use Search to open approved study channels."
@@ -403,16 +541,11 @@ class StudyContentManager(
         if (scanNow - lastYoutubeScanElapsed < 350L) return
         lastYoutubeScanElapsed = scanNow
 
-        // Never interfere with Shorts blocking (Shorts has its own reel player & rule)
-        if (hasVisibleViewId(node, packageName, "reel_player_underlay")) {
-            resetYoutubeMetadataRetries()
-            return
-        }
-
+        val isShortsScreen = isYoutubeShortsOpen(node, packageName)
         val isWatchScreen =
             hasVisibleViewId(node, packageName, "watch_player") ||
                 hasVisibleViewId(node, packageName, "player_view")
-        if (!isWatchScreen) {
+        if (!isWatchScreen && !isShortsScreen) {
             resetYoutubeMetadataRetries()
             // Inbuilt YouTube Home Screen Blocker: redirect Home feed straight to Search
             if (studyConfig.youtubeBlockHomeScreen &&
@@ -434,16 +567,18 @@ class StudyContentManager(
         val axIdentity = extractYoutubeIdentity(node, packageName)
         val msIdentity = mediaSessionIdentityProvider()
 
-        // Prefer authoritative MediaSession metadata when Accessibility missed it (Litho/fullscreen)
-        // or when titles agree; avoid stale MediaSession from a previously paused video when AX has fresh info.
+        // On Shorts, MediaSession can briefly lag behind swipes, so prefer fresh Accessibility
+        // channel/handle info unless MediaSession matches the visible Short title/channel.
         val msMatchesCurrent = msIdentity != null && !msIdentity.isEmpty && (
             axIdentity.isEmpty ||
-                videoTitle == null ||
-                msIdentity.videoTitle.isBlank() ||
-                msIdentity.videoTitle.equals(videoTitle, true) ||
-                msIdentity.channelNames.any { m -> axIdentity.channelNames.any { a -> a.equals(m, true) } }
+                (!isShortsScreen && videoTitle == null) ||
+                (!isShortsScreen && msIdentity.videoTitle.isBlank()) ||
+                (videoTitle != null && msIdentity.videoTitle.equals(videoTitle, true)) ||
+                msIdentity.channelNames.any { m -> axIdentity.channelNames.any { a -> a.equals(m, true) } } ||
+                msIdentity.handles.any { m -> axIdentity.handles.any { a -> a.equals(m, true) } }
             )
 
+        val surfaceLabel = if (isShortsScreen) "Shorts" else "Watch"
         val effectiveIdentity = when {
             msMatchesCurrent && !axIdentity.isEmpty -> YoutubeChannelEngine.ChannelIdentity(
                 channelIds = axIdentity.channelIds + msIdentity!!.channelIds,
@@ -451,21 +586,22 @@ class StudyContentManager(
                 channelNames = axIdentity.channelNames + msIdentity.channelNames,
                 videoTitle = videoTitle ?: msIdentity.videoTitle,
                 videoId = msIdentity.videoId,
-                source = "MediaSession+UI",
+                source = "MediaSession+$surfaceLabel",
             )
             msMatchesCurrent -> msIdentity!!.copy(
-                videoTitle = msIdentity.videoTitle.ifBlank { videoTitle.orEmpty() }
+                videoTitle = msIdentity.videoTitle.ifBlank { videoTitle.orEmpty() },
+                source = "MediaSession ($surfaceLabel)",
             )
             !axIdentity.isEmpty -> YoutubeChannelEngine.ChannelIdentity(
                 channelIds = axIdentity.channelIds,
                 handles = axIdentity.handles,
                 channelNames = axIdentity.channelNames,
                 videoTitle = videoTitle.orEmpty(),
-                source = "Accessibility",
+                source = "Accessibility ($surfaceLabel)",
             )
             else -> YoutubeChannelEngine.ChannelIdentity(
                 videoTitle = videoTitle.orEmpty(),
-                source = "Accessibility",
+                source = "Accessibility ($surfaceLabel)",
             )
         }
 
@@ -482,7 +618,7 @@ class StudyContentManager(
                         handles = if (resolved.handle.isNotEmpty()) setOf(resolved.handle) else emptySet(),
                         channelNames = if (resolved.name.isNotEmpty()) setOf(resolved.name) else emptySet(),
                         videoTitle = videoTitle,
-                        source = "YouTube Search",
+                        source = "YouTube Search ($surfaceLabel)",
                     )
                     val resolvedVerdict = YoutubeChannelEngine.evaluateChannel(resolvedId, studyConfig)
                     YoutubeChannelEngine.updateTelemetry(resolvedId, resolvedVerdict)
@@ -506,11 +642,16 @@ class StudyContentManager(
                 return
             }
 
-            // Keep playing if this video/fullscreen session was already approved recently
+            // Keep playing if this exact video/fullscreen session was already approved recently.
+            // Never reuse a null-title approval inside Shorts so swiping to a blocked Short is caught.
             val cacheFresh = (nowMs - lastApprovedAtMs) < FULLSCREEN_APPROVAL_TTL_MS
-            val sameVideoOrFullscreen = lastApprovedVideoTitle == null ||
-                videoTitle == null ||
-                videoTitle == lastApprovedVideoTitle
+            val sameVideoOrFullscreen = if (isShortsScreen) {
+                videoTitle != null && videoTitle == lastApprovedVideoTitle
+            } else {
+                lastApprovedVideoTitle == null ||
+                    videoTitle == null ||
+                    videoTitle == lastApprovedVideoTitle
+            }
             if (cacheFresh && lastApprovedAtMs > 0L && sameVideoOrFullscreen) {
                 resetYoutubeMetadataRetries()
                 return
