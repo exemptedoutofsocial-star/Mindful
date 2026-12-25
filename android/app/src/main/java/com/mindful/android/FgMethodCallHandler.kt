@@ -924,6 +924,9 @@ class FgMethodCallHandler(
                 val active = cfg.activeStudyScheduleAt(nowMs)
                 if (active != null) {
                     val (window, remainingMins) = active
+                    val autoOfflineSecs = com.mindful.android.receivers.alarm.StudyScheduleReceiver
+                        .autoOfflineRemainingSeconds(window, nowMs)
+                        .coerceAtLeast(0)
                     result.success(
                         mapOf(
                             "isActive" to true,
@@ -936,6 +939,7 @@ class FgMethodCallHandler(
                             "endTod" to window.endTod,
                             "remainingSeconds" to (remainingMins * 60),
                             "startsInMinutes" to 0,
+                            "autoOfflineInSeconds" to autoOfflineSecs,
                         )
                     )
                 } else {
@@ -956,6 +960,7 @@ class FgMethodCallHandler(
                                 "endTod" to window.endTod,
                                 "remainingSeconds" to (window.durationMinutes() * 60),
                                 "startsInMinutes" to minsUntil,
+                                "autoOfflineInSeconds" to (com.mindful.android.models.StudyScheduleWindow.AUTO_OFFLINE_DELAY_MINUTES * 60),
                             )
                         )
                     }

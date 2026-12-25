@@ -3007,7 +3007,7 @@ class _FixedStudySchedulesCard extends ConsumerWidget {
           ),
           const SizedBox(height: 4),
           const StyledText(
-            "5 min before start, Mindful sends a confirmation notification & picker screen to choose Online (Normal or Pomodoro) or Offline Vault.",
+            "5 min before start, Mindful prompts you to pick Online (Normal or Pomodoro) or Offline Vault. No reply in 10 min auto-starts Offline Vault. Play Store stays blocked.",
             fontSize: 11,
             isSubtitle: true,
           ),

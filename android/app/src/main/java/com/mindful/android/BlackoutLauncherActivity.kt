@@ -310,8 +310,15 @@ class BlackoutLauncherActivity : AppCompatActivity() {
     private var lastDockKey: String = ""
 
     private fun populateDock() {
+        val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(this, null))
+        val mandatoryActive = cfg.activeStudyScheduleAt(System.currentTimeMillis()) != null
         val allowlist = getActiveAllowlist()
-            .filter { it != packageName && it != AppConstants.REMOVED_PACKAGE && it != AppConstants.TETHERING_PACKAGE }
+            .filter {
+                it != packageName &&
+                    it != AppConstants.REMOVED_PACKAGE &&
+                    it != AppConstants.TETHERING_PACKAGE &&
+                    !(mandatoryActive && it == AppConstants.PLAY_STORE_PACKAGE)
+            }
             .sorted()
         val dockKey = "$mode|${allowlist.joinToString(",")}"
         if (dockKey == lastDockKey && dockContainer.childCount > 0) return

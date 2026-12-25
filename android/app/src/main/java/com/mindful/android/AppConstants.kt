@@ -36,6 +36,7 @@ object AppConstants {
 
     const val SETTINGS_PACKAGE: String = "com.android.settings"
     const val SYSTEM_UI_PACKAGE: String = "com.android.systemui"
+    const val PLAY_STORE_PACKAGE: String = "com.android.vending"
 
     // Common OEM Settings packages for tamper protection & time-changer blocking
     val SETTINGS_PACKAGES: Set<String> = setOf(

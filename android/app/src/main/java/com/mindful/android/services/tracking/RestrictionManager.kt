@@ -275,6 +275,18 @@ class RestrictionManager(
             return null
         }
 
+        // Precedence 0: Permanently block Google Play Store during mandatory study sessions
+        if (packageName == AppConstants.PLAY_STORE_PACKAGE &&
+            studyConfig.activeStudyScheduleAt(System.currentTimeMillis()) != null
+        ) {
+            return RestrictionState(
+                type = RestrictionType.FOCUS,
+                detail = "Play Store is permanently blocked during mandatory study sessions.",
+                actionLabel = "Back to Study",
+                actionUri = "com.mindful.android://open/home",
+            )
+        }
+
         // Roll date key if midnight passed without receiver firing
         val todayKey = DateTimeUtils.todayDateKey()
         if (todayKey != launchCountDateKey) {

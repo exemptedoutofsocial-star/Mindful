@@ -442,6 +442,7 @@ data class StudyScheduleWindow(
         const val MODE_FOCUS = "focus"
         const val MODE_OFFLINE = "offline"
         const val PRE_NOTIFY_MINUTES = 5
+        const val AUTO_OFFLINE_DELAY_MINUTES = 10
     }
 
     fun durationMinutes(): Int =
@@ -461,6 +462,13 @@ data class StudyScheduleWindow(
                 else -> 0
             }
         }
+    }
+
+    /** Returns minutes elapsed since window start when active, else `-1`. */
+    fun elapsedMinutesSinceStartAt(isoDay: Int, prevIsoDay: Int, minuteOfDay: Int): Int {
+        val rem = remainingMinutesAt(isoDay, prevIsoDay, minuteOfDay)
+        if (rem <= 0) return -1
+        return (durationMinutes() - rem).coerceAtLeast(0)
     }
 
     /** Returns the next future start epoch ms strictly after `nowMs`, or null if disabled. */
@@ -487,12 +495,30 @@ data class StudyScheduleWindow(
 
     /**
      * Returns the earliest upcoming alarm trigger strictly after `nowMs`:
-     * either `PRE_NOTIFY_MINUTES` before start (for Online/Offline confirmation) or the exact start.
+     * - If currently inside the first `AUTO_OFFLINE_DELAY_MINUTES` of an active window,
+     *   schedules the exact `start + 10 min` auto-offline fallback deadline.
+     * - Otherwise schedules `start - 5 min` (confirmation screen) or `start`.
      */
     fun nextAlarmEpochMs(
         nowMs: Long = System.currentTimeMillis(),
         leadMinutes: Int = PRE_NOTIFY_MINUTES,
     ): Long? {
+        if (!isEnabled || startTod == endTod || daysOfWeek.isEmpty()) return null
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+        val isoDay = if (calDow == java.util.Calendar.SUNDAY) 7 else calDow - 1
+        val prevIsoDay = if (isoDay == 1) 7 else isoDay - 1
+        val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val elapsedMins = elapsedMinutesSinceStartAt(isoDay, prevIsoDay, minuteOfDay)
+        if (elapsedMins in 0 until AUTO_OFFLINE_DELAY_MINUTES &&
+            durationMinutes() > AUTO_OFFLINE_DELAY_MINUTES
+        ) {
+            val minsLeftToFallback = AUTO_OFFLINE_DELAY_MINUTES - elapsedMins
+            val secInMin = cal.get(java.util.Calendar.SECOND)
+            val fallbackMs = nowMs + (minsLeftToFallback * 60_000L) - (secInMin * 1000L) + 2_000L
+            if (fallbackMs > nowMs + 2_000L) return fallbackMs
+        }
+
         val startMs = nextStartEpochMs(nowMs) ?: return null
         val leadMs = startMs - (leadMinutes * 60_000L)
         return if (leadMs > nowMs + 5_000L) leadMs else startMs

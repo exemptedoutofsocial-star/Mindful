@@ -930,12 +930,24 @@ class StudyContentManager(
     ): Boolean {
         if (!studyConfig.chromeStudyAllowlistEnabled || !isFocusActive) return false
 
+        val normalized = extractedUrl.trim().lowercase()
+        val isBlankNewTab = !isIncognito && (
+            normalized.isEmpty() ||
+                normalized.startsWith("chrome://newtab") ||
+                normalized.startsWith("chrome-native://newtab") ||
+                normalized == "about:blank" ||
+                normalized.contains("search google or type") ||
+                normalized.contains("search or type url") ||
+                normalized.contains("search or type web address")
+            )
+        if (isBlankNewTab) return false
+
         if (isIncognito || extractedUrl.isBlank()) {
-            if (studyConfig.chromeBlockUnreadableUrl) {
+            if (isIncognito || studyConfig.chromeBlockUnreadableUrl) {
                 onBlocked(
-                    "CHROME_STUDY_ALLOWLIST",
+                    if (isIncognito) "CHROME_INCOGNITO" else "CHROME_STUDY_ALLOWLIST",
                     if (isIncognito) {
-                        "Incognito tabs are blocked during Chrome Study Allowlist mode."
+                        "Incognito blocked — switching to a normal tab."
                     } else {
                         "Browser URL could not be read in $browserPackage. Blocked for focus safety."
                     }
@@ -951,6 +963,10 @@ class StudyContentManager(
                 onBlocked("CHROME_STUDY_ALLOWLIST", "Browser address could not be verified.")
                 return true
             }
+            return false
+        }
+        // Keep google.com root reachable as the safe new-tab redirect landing page
+        if (host == "google.com" || host == "www.google.com") {
             return false
         }
         if (!Utils.isHostMatched(host, studyConfig.chromeAllowedSites)) {

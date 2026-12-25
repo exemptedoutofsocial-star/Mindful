@@ -43,18 +43,40 @@ class BrowserManager(
         val isIncognito = isIncognitoWindow(node, packageName)
         val isOmniboxOpen = runCatching {
             node.findAccessibilityNodeInfosByViewId("$packageName:id/omnibox_suggestions_dropdown")
-                .isNotEmpty() ||
+                .any { it.isVisibleToUser } ||
                 node.findAccessibilityNodeInfosByViewId("$packageName:id/url_bar")
-                    .any { it.isFocused && it.isEditable }
+                    .any { it.isVisibleToUser && it.isFocused && it.isEditable }
         }.getOrDefault(false)
         var url = extractBrowserUrl(node, packageName)
-        val isChromeNewTab = packageName == "com.android.chrome" &&
-            node.findAccessibilityNodeInfosByViewId("$packageName:id/new_tab_page")
-                .any { it.isVisibleToUser }
+        val isBrowserNewTab = !isIncognito && isNewTabPage(node, packageName, url)
+
+        // Block Incognito cleanly by switching to a normal tab at google.com (never exit Chrome!)
+        val offlineActive = com.mindful.android.helpers.storage.SharedPrefsHelper
+            .getOfflineLearningRemainingMs(context) > 0L
+        val mandatoryActive = studyConfig.activeStudyScheduleAt(System.currentTimeMillis()) != null
+        val shouldBlockIncognito = isIncognito && (
+            isFocusWorkActive ||
+                offlineActive ||
+                mandatoryActive ||
+                studyConfig.chromeStudyAllowlistEnabled
+            )
+        if (shouldBlockIncognito) {
+            val redirectTarget = resolveSafeRedirectUrl(studyConfig)
+            redirectToNormalTab(
+                url = redirectTarget,
+                browserPackage = packageName,
+                openFreshNormalTab = true,
+                toastMessage = "Incognito blocked — opened a normal tab.",
+            )
+            return
+        }
+
+        // Normal New Tab Page is ALWAYS allowed (including Chrome tablet NTP)
+        if (isBrowserNewTab) return
 
         // Chrome Study Allowlist runs BEFORE returning on blank/unreadable URLs
         // Skip blocking while the user is actively typing in the omnibox suggestions dropdown
-        if ((isIncognito || (!isOmniboxOpen && !isChromeNewTab)) &&
+        if (!isOmniboxOpen &&
             studyContentManager.checkChromeStudyAllowlist(
                 extractedUrl = url,
                 isIncognito = isIncognito,
@@ -165,13 +187,129 @@ class BrowserManager(
         return false
     }
 
+    private fun isNewTabPage(
+        node: AccessibilityNodeInfo,
+        packageName: String,
+        extractedUrl: String,
+    ): Boolean {
+        val norm = extractedUrl.trim().lowercase()
+        // A real domain in the URL bar means this is an active website, not a new tab.
+        if (norm.contains(".") && !norm.contains(" ") &&
+            !norm.startsWith("chrome://") && !norm.startsWith("chrome-native://")
+        ) {
+            return false
+        }
+        if (norm.startsWith("chrome://newtab") ||
+            norm.startsWith("chrome-native://newtab") ||
+            norm == "about:blank" ||
+            norm.contains("search google or type") ||
+            norm.contains("search or type url") ||
+            norm.contains("search or type web address")
+        ) {
+            return true
+        }
+        val ntpViewIds = listOf(
+            "new_tab_page",
+            "ntp_content",
+            "ntp_scrollview",
+            "search_box",
+            "search_box_text",
+            "most_visited_tiles",
+            "mv_tiles_layout",
+            "feed_stream_recycler_view",
+            "logo_view",
+            "doodle_view",
+        )
+        return runCatching {
+            ntpViewIds.any { id ->
+                node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .any { it.isVisibleToUser }
+            }
+        }.getOrDefault(false)
+    }
+
     private fun isIncognitoWindow(node: AccessibilityNodeInfo, packageName: String): Boolean {
         return runCatching {
-            node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_icon").isNotEmpty() ||
-                node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_badge").isNotEmpty() ||
-                node.findAccessibilityNodeInfosByText("You've gone incognito").isNotEmpty() ||
-                node.findAccessibilityNodeInfosByText("Incognito tab").isNotEmpty()
+            // 1. Window title explicitly marked Incognito
+            val winTitle = node.window?.title?.toString()?.lowercase().orEmpty()
+            if (winTitle.contains("incognito") && !winTitle.contains("new incognito")) {
+                return@runCatching true
+            }
+
+            // 2. Visible Incognito-exclusive toolbar badge / NTP / re-auth views
+            val incognitoOnlyIds = listOf(
+                "location_bar_incognito_badge",
+                "incognito_badge",
+                "incognito_reauth_view",
+                "incognito_ntp_container",
+                "incognito_ntp_scrollview",
+                "incognito_interstitial",
+            )
+            if (incognitoOnlyIds.any { id ->
+                    node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                        .any { it.isVisibleToUser }
+                }
+            ) {
+                return@runCatching true
+            }
+
+            // 3. Chrome's location-bar incognito icon (ignore tab-switcher / menu icons!)
+            val inLocationBar = node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_icon")
+                .any { icon ->
+                    icon.isVisibleToUser &&
+                        icon.parent?.viewIdResourceName?.contains("location_bar", ignoreCase = true) == true
+                }
+            if (inLocationBar) return@runCatching true
+
+            // 4. Visible Incognito NTP / banner phrases (never match "Incognito tab" menu label!)
+            val phrases = listOf(
+                "You’ve gone Incognito",
+                "You've gone incognito",
+                "Others who use this device won’t see your activity",
+                "Others who use this device won't see your activity",
+                "You are browsing in Incognito",
+            )
+            phrases.any { phrase ->
+                node.findAccessibilityNodeInfosByText(phrase).any { it.isVisibleToUser }
+            }
         }.getOrDefault(false)
+    }
+
+    private fun resolveSafeRedirectUrl(studyConfig: StudyConfig): String {
+        // User requested redirecting to google.com as a normal new tab
+        return "https://www.google.com/"
+    }
+
+    private var lastTabRedirectElapsed = -2000L
+
+    fun redirectToNormalTab(
+        url: String = "https://www.google.com/",
+        browserPackage: String,
+        openFreshNormalTab: Boolean = true,
+        toastMessage: String? = null,
+    ) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastTabRedirectElapsed < 1500L) return
+        lastTabRedirectElapsed = now
+
+        ThreadUtils.runOnMainThread {
+            val intent = Intent(Intent.ACTION_VIEW, Utils.validateHttpsProtocol(url).toUri()).apply {
+                setPackage(browserPackage)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (!openFreshNormalTab) {
+                    putExtra(Browser.EXTRA_APPLICATION_ID, browserPackage)
+                }
+                // Explicitly ask Chrome to open a new normal tab (never exits Chrome!)
+                putExtra("create_new_tab", openFreshNormalTab)
+            }
+            if (intent.resolveActivity(context.packageManager) != null) {
+                if (!toastMessage.isNullOrBlank()) {
+                    Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+                }
+                runCatching { context.startActivity(intent) }
+                    .onFailure { Log.w(TAG, "Failed to redirect browser to $url", it) }
+            }
+        }
     }
 
     /**

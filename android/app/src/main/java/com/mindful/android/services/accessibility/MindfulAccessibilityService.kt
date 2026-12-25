@@ -280,6 +280,16 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                             Toast.LENGTH_SHORT
                         ).show()
                     }
+                } else if (reason == "CHROME_INCOGNITO" || reason == "CHROME_STUDY_ALLOWLIST") {
+                    val targetPkg = processingTarget.get()?.packageName
+                        ?: lastForegroundPackage.takeIf { it.isNotBlank() }
+                        ?: "com.android.chrome"
+                    browserManager.redirectToNormalTab(
+                        url = "https://www.google.com/",
+                        browserPackage = targetPkg,
+                        openFreshNormalTab = reason == "CHROME_INCOGNITO",
+                        toastMessage = detail ?: "Redirected to Google.",
+                    )
                 } else if (reason.startsWith("YOUTUBE_STUDY")) {
                     val targetPkg = processingTarget.get()?.packageName
                         ?: lastForegroundPackage.takeIf { it in studyYoutubePackages }

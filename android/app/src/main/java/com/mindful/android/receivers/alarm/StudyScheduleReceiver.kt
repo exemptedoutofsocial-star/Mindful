@@ -48,9 +48,73 @@ class StudyScheduleReceiver : BroadcastReceiver() {
             AppUtils.launchActivitySafely(context, launchIntent)
         }
 
+        fun autoOfflineRemainingSeconds(window: StudyScheduleWindow, nowMs: Long = System.currentTimeMillis()): Int {
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+            val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+            val isoDay = if (calDow == java.util.Calendar.SUNDAY) 7 else calDow - 1
+            val prevIsoDay = if (isoDay == 1) 7 else isoDay - 1
+            val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            val elapsed = window.elapsedMinutesSinceStartAt(isoDay, prevIsoDay, minuteOfDay)
+            if (elapsed < 0) return -1
+            val secsElapsed = elapsed * 60 + cal.get(java.util.Calendar.SECOND)
+            return ((StudyScheduleWindow.AUTO_OFFLINE_DELAY_MINUTES * 60) - secsElapsed).coerceAtLeast(0)
+        }
+
+        private fun startOfflineVaultForWindow(
+            context: Context,
+            cfg: StudyConfig,
+            window: StudyScheduleWindow,
+            remainingMins: Int,
+            launchUi: Boolean,
+        ) {
+            val durationMs = remainingMins.coerceIn(1, 720) * 60_000L
+            val endWall = System.currentTimeMillis() + durationMs
+            val endElapsed = android.os.SystemClock.elapsedRealtime() + durationMs
+            SharedPrefsHelper.clearOfflineEmergencyPause(context)
+            SharedPrefsHelper.setOfflineLearningLockout(
+                context = context,
+                endWallMs = endWall,
+                endElapsedMs = endElapsed,
+                allowlist = cfg.offlineLearningAllowlist - AppConstants.PLAY_STORE_PACKAGE,
+                durationMinutes = remainingMins.coerceIn(1, 720),
+                subject = cfg.activeSubjectTag,
+            )
+            if (cfg.offlineLearningAutoDnd) {
+                NotificationHelper.toggleDnd(
+                    context,
+                    com.mindful.android.enums.DndWakeLock.OFFLINE_LEARNING,
+                    true,
+                )
+            }
+            OfflineLearningExpiryReceiver.schedule(context)
+            runCatching {
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, com.mindful.android.services.tracking.MindfulTrackerService::class.java)
+                        .setAction(com.mindful.android.generics.ServiceBinder.ACTION_START_MINDFUL_SERVICE),
+                )
+            }.onFailure { Log.w(TAG, "Could not start tracker for auto-offline fallback", it) }
+            postNotification(
+                context,
+                title = "Auto-started Offline Vault: ${window.label}",
+                body = "No mode chosen after ${StudyScheduleWindow.AUTO_OFFLINE_DELAY_MINUTES} min. Locked until ${formatTod(window.endTod)} ($remainingMins min left).",
+                deepLink = "com.mindful.android://open/study?tab=1",
+            )
+            if (launchUi) {
+                AppUtils.launchActivitySafely(
+                    context,
+                    com.mindful.android.BlackoutLauncherActivity.createIntent(
+                        context,
+                        com.mindful.android.BlackoutLauncherActivity.MODE_OFFLINE,
+                    ),
+                )
+            }
+        }
+
         /**
          * Shows the Online/Offline (+ Pomodoro) selection notification & screen if a mandatory
          * window is active or starting within [StudyScheduleWindow.PRE_NOTIFY_MINUTES] minutes.
+         * Automatically falls back to **Offline Vault** if no response is given within 10 minutes.
          */
         fun enforceActiveWindow(
             context: Context,
@@ -67,11 +131,17 @@ class StudyScheduleReceiver : BroadcastReceiver() {
             if (activePair != null) {
                 val (window, remainingMins) = activePair
                 if (remainingMins < 1) return false
+                val fallbackSecs = autoOfflineRemainingSeconds(window, nowMs)
+                if (fallbackSecs == 0) {
+                    startOfflineVaultForWindow(context, cfg, window, remainingMins, launchUi)
+                    return true
+                }
+                val minsToAuto = ((fallbackSecs + 59) / 60).coerceAtLeast(1)
                 val styleLabel = if (window.usePomodoro) "Online Pomodoro" else "Online Focus"
                 postNotification(
                     context,
                     title = "Mandatory Study Block: ${window.label}",
-                    body = "Choose $styleLabel or Offline Vault to start ($remainingMins min left until ${formatTod(window.endTod)}).",
+                    body = "Choose $styleLabel or Offline Vault (auto-starts Offline in ${minsToAuto}m).",
                     deepLink = PROMPT_DEEP_LINK,
                 )
                 if (launchUi) {

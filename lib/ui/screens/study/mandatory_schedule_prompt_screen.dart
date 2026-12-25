@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,7 +38,9 @@ class _MandatorySchedulePromptScreenState
   int _endTod = 0;
   int _remainingSeconds = 0;
   int _startsInMinutes = 0;
+  int _autoOfflineInSeconds = 600;
   bool _usePomodoro = false;
+  Timer? _autoOfflineTimer;
 
   @override
   void initState() {
@@ -44,10 +48,46 @@ class _MandatorySchedulePromptScreenState
     _loadSchedule();
   }
 
+  @override
+  void dispose() {
+    _autoOfflineTimer?.cancel();
+    super.dispose();
+  }
+
   String _fmtTod(int tod) {
     final h = (tod ~/ 60).toString().padLeft(2, '0');
     final m = (tod % 60).toString().padLeft(2, '0');
     return '$h:$m';
+  }
+
+  String _fmtCountdown(int secs) {
+    final safe = secs.clamp(0, 3600);
+    final m = (safe ~/ 60).toString().padLeft(2, '0');
+    final s = (safe % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  void _startAutoOfflineCountdown() {
+    _autoOfflineTimer?.cancel();
+    if (!_isActive) return;
+    if (_autoOfflineInSeconds <= 0) {
+      _startOffline();
+      return;
+    }
+    _autoOfflineTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_starting) return;
+      if (_autoOfflineInSeconds <= 1) {
+        timer.cancel();
+        setState(() => _autoOfflineInSeconds = 0);
+        _startOffline();
+      } else {
+        setState(() => _autoOfflineInSeconds--);
+      }
+    });
   }
 
   Future<void> _loadSchedule() async {
@@ -70,8 +110,11 @@ class _MandatorySchedulePromptScreenState
       _endTod = (info['endTod'] as num?)?.toInt() ?? 0;
       _remainingSeconds = (info['remainingSeconds'] as num?)?.toInt() ?? 0;
       _startsInMinutes = (info['startsInMinutes'] as num?)?.toInt() ?? 0;
+      _autoOfflineInSeconds =
+          (info['autoOfflineInSeconds'] as num?)?.toInt() ?? 600;
       _usePomodoro = info['usePomodoro'] as bool? ?? false;
     });
+    _startAutoOfflineCountdown();
   }
 
   Future<void> _startOnline() async {
@@ -417,8 +460,8 @@ class _MandatorySchedulePromptScreenState
                         ),
                       ] else ...[
                         const SizedBox(height: 12),
-                        const StyledText(
-                          "This block is mandatory — pick Online or Offline to continue.",
+                        StyledText(
+                          "Mandatory block — auto-starts Offline Vault in ${_fmtCountdown(_autoOfflineInSeconds)} if no choice is made. Play Store is locked.",
                           fontSize: 11.5,
                           isSubtitle: true,
                           textAlign: TextAlign.center,
