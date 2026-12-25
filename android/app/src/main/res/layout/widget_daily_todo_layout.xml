@@ -12,9 +12,9 @@
         android:background="@drawable/bg_widget_liquid_glass"
         android:orientation="vertical"
         android:paddingHorizontal="14dp"
-        android:paddingVertical="12dp">
+        android:paddingVertical="11dp">
 
-        <!-- Header row: Title + Liquid Glass Goal/Streak chip -->
+        <!-- Header row: Title + Goal badge + Add (+) button -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -39,13 +39,26 @@
                 android:id="@+id/widget_todo_badge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
                 android:background="@drawable/bg_widget_glass_pill"
                 android:fontFamily="sans-serif-medium"
-                android:paddingHorizontal="9dp"
+                android:paddingHorizontal="8dp"
                 android:paddingVertical="3dp"
                 android:text="0/3"
                 android:textColor="@color/textPrimary"
                 android:textSize="11sp"
+                tools:ignore="HardcodedText" />
+
+            <TextView
+                android:id="@+id/widget_todo_add_btn"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:background="@drawable/bg_widget_glass_pill"
+                android:gravity="center"
+                android:text="+"
+                android:textColor="@color/textPrimary"
+                android:textSize="17sp"
+                android:textStyle="bold"
                 tools:ignore="HardcodedText" />
         </LinearLayout>
 
@@ -54,36 +67,172 @@
             android:id="@+id/widget_todo_progress"
             style="?android:attr/progressBarStyleHorizontal"
             android:layout_width="match_parent"
-            android:layout_height="6dp"
-            android:layout_marginTop="8dp"
+            android:layout_height="5dp"
+            android:layout_marginTop="7dp"
             android:indeterminate="false"
             android:max="100"
             android:progress="0"
             android:progressDrawable="@drawable/bg_widget_glass_progress" />
 
-        <!-- Inner frosted task card -->
-        <TextView
-            android:id="@+id/widget_todo_list"
+        <!-- Synced task rows with individual ▶ focus buttons -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="7dp"
             android:layout_weight="1"
             android:background="@drawable/bg_widget_glass_row"
-            android:ellipsize="end"
-            android:lineSpacingExtra="3dp"
-            android:maxLines="4"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="8dp"
-            android:text="Tap to add one gentle step."
-            android:textColor="@color/textSecondary"
-            android:textSize="12sp"
-            tools:ignore="HardcodedText" />
+            android:orientation="vertical"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="6dp">
 
-        <!-- Bottom subtle XP / Streak / Calm status row -->
+            <TextView
+                android:id="@+id/widget_todo_empty"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:lineSpacingExtra="2dp"
+                android:text="Tap + to add one tiny step."
+                android:textColor="@color/textSecondary"
+                android:textSize="12sp"
+                tools:ignore="HardcodedText" />
+
+            <!-- Row 1 -->
+            <LinearLayout
+                android:id="@+id/widget_todo_row_1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/widget_todo_row_text_1"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingEnd="6dp"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/widget_todo_row_play_1"
+                    android:layout_width="26dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_widget_glass_pill"
+                    android:gravity="center"
+                    android:text="▶"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="10sp"
+                    tools:ignore="HardcodedText" />
+            </LinearLayout>
+
+            <!-- Row 2 -->
+            <LinearLayout
+                android:id="@+id/widget_todo_row_2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/widget_todo_row_text_2"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingEnd="6dp"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/widget_todo_row_play_2"
+                    android:layout_width="26dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_widget_glass_pill"
+                    android:gravity="center"
+                    android:text="▶"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="10sp"
+                    tools:ignore="HardcodedText" />
+            </LinearLayout>
+
+            <!-- Row 3 -->
+            <LinearLayout
+                android:id="@+id/widget_todo_row_3"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/widget_todo_row_text_3"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingEnd="6dp"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/widget_todo_row_play_3"
+                    android:layout_width="26dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_widget_glass_pill"
+                    android:gravity="center"
+                    android:text="▶"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="10sp"
+                    tools:ignore="HardcodedText" />
+            </LinearLayout>
+
+            <!-- Row 4 -->
+            <LinearLayout
+                android:id="@+id/widget_todo_row_4"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/widget_todo_row_text_4"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingEnd="6dp"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/widget_todo_row_play_4"
+                    android:layout_width="26dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_widget_glass_pill"
+                    android:gravity="center"
+                    android:text="▶"
+                    android:textColor="@color/textPrimary"
+                    android:textSize="10sp"
+                    tools:ignore="HardcodedText" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Bottom subtle XP / Today Focus / Streak row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
+            android:layout_marginTop="6dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -94,7 +243,7 @@
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Lv.1 • 0 XP"
+                android:text="Lv.1 • 0 XP • 0m today"
                 android:textColor="@color/textSecondary"
                 android:textSize="11sp"
                 tools:ignore="HardcodedText" />

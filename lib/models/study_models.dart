@@ -757,9 +757,20 @@ class StudyProgress {
   final String calmAnchorNote;
   final List<BrainDumpItem> brainDumpItems;
   final Map<String, int> subjectFocusMinutes;
+  final Map<String, int> dailyFocusMinutes;
+  final Map<String, Map<String, int>> dailySubjectMinutes;
   final List<DelayVaultItem> delayVaultItems;
   final String settingsEditsDateKey;
   final int settingsEditsCount;
+
+  static const List<String> quickSubjectSuggestions = [
+    'Maths',
+    'Physics',
+    'Chemistry',
+    'Japanese',
+    'Hindi',
+    'English',
+  ];
 
   static const String defaultAnchor =
       'I am safe to go at a gentle pace. One tiny step is enough right now.';
@@ -779,6 +790,8 @@ class StudyProgress {
     this.calmAnchorNote = defaultAnchor,
     this.brainDumpItems = const [],
     this.subjectFocusMinutes = const {},
+    this.dailyFocusMinutes = const {},
+    this.dailySubjectMinutes = const {},
     this.delayVaultItems = const [],
     this.settingsEditsDateKey = '',
     this.settingsEditsCount = 0,
@@ -796,6 +809,71 @@ class StudyProgress {
     if (h == 0) return '${m}m';
     if (m == 0) return '${h}h';
     return '${h}h ${m}m';
+  }
+
+  static String monthPrefixOf(int year, int month) =>
+      '${year.toString().padLeft(4, '0')}-${month.toString().padLeft(2, '0')}-';
+
+  int focusedMinutesOn(String dateKey) {
+    final direct = dailyFocusMinutes[dateKey] ?? 0;
+    if (direct > 0) return direct;
+    final bySubject = dailySubjectMinutes[dateKey];
+    if (bySubject == null) return 0;
+    return bySubject.values.fold(0, (sum, v) => sum + (v > 0 ? v : 0));
+  }
+
+  Map<String, int> subjectMinutesOn(String dateKey) =>
+      dailySubjectMinutes[dateKey] ?? const {};
+
+  int focusedMinutesInMonth(int year, int month) {
+    final prefix = monthPrefixOf(year, month);
+    var total = 0;
+    dailyFocusMinutes.forEach((k, v) {
+      if (k.startsWith(prefix) && v > 0) total += v;
+    });
+    return total;
+  }
+
+  int tasksDoneInMonth(int year, int month) {
+    final prefix = monthPrefixOf(year, month);
+    var total = 0;
+    todoHeatmap.forEach((k, v) {
+      if (k.startsWith(prefix) && v > 0) total += v;
+    });
+    return total;
+  }
+
+  int activeDaysInMonth(int year, int month) {
+    final prefix = monthPrefixOf(year, month);
+    final days = <String>{};
+    todoHeatmap.forEach((k, v) {
+      if (k.startsWith(prefix) && v > 0) days.add(k);
+    });
+    dailyFocusMinutes.forEach((k, v) {
+      if (k.startsWith(prefix) && v > 0) days.add(k);
+    });
+    return days.length;
+  }
+
+  int bestDayFocusMinutesInMonth(int year, int month) {
+    final prefix = monthPrefixOf(year, month);
+    var best = 0;
+    dailyFocusMinutes.forEach((k, v) {
+      if (k.startsWith(prefix) && v > best) best = v;
+    });
+    return best;
+  }
+
+  Map<String, int> subjectMinutesInMonth(int year, int month) {
+    final prefix = monthPrefixOf(year, month);
+    final out = <String, int>{};
+    dailySubjectMinutes.forEach((dateKey, subMap) {
+      if (!dateKey.startsWith(prefix)) return;
+      subMap.forEach((subject, mins) {
+        if (mins > 0) out[subject] = (out[subject] ?? 0) + mins;
+      });
+    });
+    return out;
   }
 
   int settingsEditsToday(String todayKey) =>
@@ -827,6 +905,8 @@ class StudyProgress {
     String? calmAnchorNote,
     List<BrainDumpItem>? brainDumpItems,
     Map<String, int>? subjectFocusMinutes,
+    Map<String, int>? dailyFocusMinutes,
+    Map<String, Map<String, int>>? dailySubjectMinutes,
     List<DelayVaultItem>? delayVaultItems,
     String? settingsEditsDateKey,
     int? settingsEditsCount,
@@ -847,6 +927,8 @@ class StudyProgress {
         calmAnchorNote: calmAnchorNote ?? this.calmAnchorNote,
         brainDumpItems: brainDumpItems ?? this.brainDumpItems,
         subjectFocusMinutes: subjectFocusMinutes ?? this.subjectFocusMinutes,
+        dailyFocusMinutes: dailyFocusMinutes ?? this.dailyFocusMinutes,
+        dailySubjectMinutes: dailySubjectMinutes ?? this.dailySubjectMinutes,
         delayVaultItems: delayVaultItems ?? this.delayVaultItems,
         settingsEditsDateKey: settingsEditsDateKey ?? this.settingsEditsDateKey,
         settingsEditsCount: settingsEditsCount ?? this.settingsEditsCount,
@@ -930,6 +1012,8 @@ class StudyProgress {
         'calmAnchorNote': calmAnchorNote,
         'brainDumpItems': brainDumpItems.map((e) => e.toJson()).toList(),
         'subjectFocusMinutes': subjectFocusMinutes,
+        'dailyFocusMinutes': dailyFocusMinutes,
+        'dailySubjectMinutes': dailySubjectMinutes,
         'delayVaultItems': delayVaultItems.map((e) => e.toJson()).toList(),
         'settingsEditsDateKey': settingsEditsDateKey,
         'settingsEditsCount': settingsEditsCount,
@@ -958,6 +1042,24 @@ class StudyProgress {
         final mins = (v as num?)?.toInt() ?? 0;
         if (mins > 0) subjectMins[k.toString()] = mins;
       });
+      final rawDailyFocus = (map['dailyFocusMinutes'] as Map?) ?? {};
+      final dailyFocus = <String, int>{};
+      rawDailyFocus.forEach((k, v) {
+        final mins = (v as num?)?.toInt() ?? 0;
+        if (mins > 0) dailyFocus[k.toString()] = mins;
+      });
+      final rawDailySubjects = (map['dailySubjectMinutes'] as Map?) ?? {};
+      final dailySubjects = <String, Map<String, int>>{};
+      rawDailySubjects.forEach((dateKey, subVal) {
+        if (subVal is Map) {
+          final inner = <String, int>{};
+          subVal.forEach((sk, sv) {
+            final mins = (sv as num?)?.toInt() ?? 0;
+            if (mins > 0) inner[sk.toString()] = mins;
+          });
+          if (inner.isNotEmpty) dailySubjects[dateKey.toString()] = inner;
+        }
+      });
       final rawVault = (map['delayVaultItems'] as List?) ?? [];
       final vault = rawVault
           .whereType<Map<String, dynamic>>()
@@ -985,6 +1087,8 @@ class StudyProgress {
             : defaultAnchor,
         brainDumpItems: dumps,
         subjectFocusMinutes: subjectMins,
+        dailyFocusMinutes: dailyFocus,
+        dailySubjectMinutes: dailySubjects,
         delayVaultItems: vault,
         settingsEditsDateKey: map['settingsEditsDateKey'] as String? ?? '',
         settingsEditsCount: (map['settingsEditsCount'] as num?)?.toInt() ?? 0,

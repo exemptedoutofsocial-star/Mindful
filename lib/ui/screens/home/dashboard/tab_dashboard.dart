@@ -123,7 +123,7 @@ class TabDashboard extends ConsumerWidget {
                     titleText:
                         "Level ${progress.level}  •  ${progress.xpTotal} XP  •  ${progress.streakCurrent}d streak",
                     subtitleText:
-                        "Goal today: $doneToday/${progress.dailyTodoGoal} tasks • Heatmap, Brain Dump & Calm Toolkit",
+                        "Goal today: $doneToday/${progress.dailyTodoGoal} tasks • Heatmap, Monthly Stats & Subjects",
                     trailing: const Icon(FluentIcons.chevron_right_20_regular),
                     onPressed: () => Navigator.of(context)
                         .pushNamed(AppRoutes.studyPath, arguments: {"tab": 4}),
@@ -225,7 +225,7 @@ class TabDashboard extends ConsumerWidget {
           position: ItemPosition.mid,
           leadingIcon: FluentIcons.reading_list_20_regular,
           titleText: "Statistics & To-Do",
-          subtitleText: "Heatmap, XP, streak, Brain Dump, Calm Toolkit & daily tasks.",
+          subtitleText: "Heatmap, monthly stats, subjects, XP, Brain Dump & tasks.",
           trailing: const Icon(FluentIcons.chevron_right_20_regular),
           onPressed: () => Navigator.of(context)
               .pushNamed(AppRoutes.studyPath, arguments: {"tab": 4}),

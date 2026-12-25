@@ -57,9 +57,16 @@ Future<bool> _canRelaxUnderInvincibleMode(BuildContext context, WidgetRef ref) a
 }
 
 class StudyHubScreen extends ConsumerWidget {
-  const StudyHubScreen({super.key, this.initialTabIndex});
+  const StudyHubScreen({
+    super.key,
+    this.initialTabIndex,
+    this.autoFocusAddTodo = false,
+    this.suggestedFocusTask,
+  });
 
   final int? initialTabIndex;
+  final bool autoFocusAddTodo;
+  final String? suggestedFocusTask;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -70,7 +77,7 @@ class StudyHubScreen extends ConsumerWidget {
           icon: FluentIcons.timer_20_regular,
           filledIcon: FluentIcons.timer_20_filled,
           titleText: "Pomodoro",
-          sliverBody: const _PomodoroTab(),
+          sliverBody: _PomodoroTab(suggestedTask: suggestedFocusTask),
         ),
         NavbarItem(
           icon: FluentIcons.lock_closed_20_regular,
@@ -94,7 +101,7 @@ class StudyHubScreen extends ConsumerWidget {
           icon: FluentIcons.data_pie_24_regular,
           filledIcon: FluentIcons.data_pie_24_filled,
           titleText: "Statistics",
-          sliverBody: const _DailyTodoTab(),
+          sliverBody: _DailyTodoTab(autoFocusAdd: autoFocusAddTodo),
         ),
       ],
     );
@@ -105,7 +112,9 @@ class StudyHubScreen extends ConsumerWidget {
 // TAB 0: POMODORO
 // ============================================================================
 class _PomodoroTab extends ConsumerWidget {
-  const _PomodoroTab();
+  const _PomodoroTab({this.suggestedTask});
+
+  final String? suggestedTask;
 
   String _fmtSec(int sec) {
     final m = (sec ~/ 60).toString().padLeft(2, '0');
@@ -119,11 +128,33 @@ class _PomodoroTab extends ConsumerWidget {
     final notifier = ref.read(pomodoroProvider.notifier);
     final isRunning =
         pomo.phase == PomodoroPhase.work || pomo.phase == PomodoroPhase.breakTime;
+    final cleanTask = suggestedTask?.trim();
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
         ContentSectionHeader(title: "Pomodoro Timer").sliver,
+        if (cleanTask != null && cleanTask.isNotEmpty && !isRunning)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: RoundedContainer(
+              color: Theme.of(context).colorScheme.primaryContainer.withAlpha(140),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(FluentIcons.checkbox_checked_20_regular, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: StyledText(
+                      "Ready to focus on: $cleanTask",
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ).sliver,
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: RoundedContainer(
@@ -1792,10 +1823,12 @@ class _MorningAnkiTabState extends ConsumerState<_MorningAnkiTab>
 }
 
 // ============================================================================
-// TAB 4: DAILY TO-DO (keyboard-safe on phones & tablets, portrait & landscape)
+// TAB 4: STATISTICS & DAILY TO-DO (keyboard-safe on phones & tablets)
 // ============================================================================
 class _DailyTodoTab extends ConsumerStatefulWidget {
-  const _DailyTodoTab();
+  const _DailyTodoTab({this.autoFocusAdd = false});
+
+  final bool autoFocusAdd;
 
   @override
   ConsumerState<_DailyTodoTab> createState() => _DailyTodoTabState();
@@ -1803,17 +1836,27 @@ class _DailyTodoTab extends ConsumerStatefulWidget {
 
 class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   final _taskController = TextEditingController();
+  final _taskFocusNode = FocusNode();
   bool _adding = false;
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(() => ref.read(studyProgressProvider.notifier).load());
+    Future.microtask(() async {
+      await ref.read(studyProgressProvider.notifier).load();
+      await ref.read(dailyTodosProvider.notifier).load();
+      if (widget.autoFocusAdd && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _taskFocusNode.requestFocus();
+        });
+      }
+    });
   }
 
   @override
   void dispose() {
     _taskController.dispose();
+    _taskFocusNode.dispose();
     super.dispose();
   }
 
@@ -1842,7 +1885,6 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     final notifier = ref.read(dailyTodosProvider.notifier);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final pendingTodos = todos.where((t) => !t.isDone).toList();
-    final topPending = pendingTodos.firstOrNull?.title;
     final displayedTodos = cfg.topThreeTodosOnly
         ? pendingTodos.take(3).toList()
         : todos;
@@ -1854,6 +1896,10 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
         const Padding(
           padding: EdgeInsets.only(top: 8, bottom: 10),
           child: StudyProgressBannerCard(),
+        ).sliver,
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10),
+          child: TodoDailyHeatmapCard(),
         ).sliver,
         const Padding(
           padding: EdgeInsets.only(bottom: 10),
@@ -1882,6 +1928,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
               Expanded(
                 child: TextField(
                   controller: _taskController,
+                  focusNode: _taskFocusNode,
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _addTask(),
                   decoration: const InputDecoration(
@@ -1961,6 +2008,12 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                               context.showSnackAlert("Finish the existing Focus session before starting Pomodoro.");
                               return;
                             }
+                            final chosenSubject = await showSubjectPickerSheet(
+                              context,
+                              ref,
+                              modeLabel: 'Pomodoro',
+                            );
+                            if (chosenSubject == null || !context.mounted) return;
                             final started = await ref.read(pomodoroProvider.notifier).start(focus: focus);
                             if (!started || !context.mounted) return;
                           }
@@ -1997,17 +2050,9 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
               child: Text("Show $hiddenCount more task${hiddenCount == 1 ? '' : 's'}"),
             ),
           ).sliver,
-        Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: GentleSupportToolkitCard(topPendingTaskTitle: topPending),
-        ).sliver,
         const Padding(
           padding: EdgeInsets.only(top: 12),
           child: MessageDelayVaultCard(),
-        ).sliver,
-        const Padding(
-          padding: EdgeInsets.only(top: 12),
-          child: TodoDailyHeatmapCard(),
         ).sliver,
         const Padding(
           padding: EdgeInsets.only(top: 12),

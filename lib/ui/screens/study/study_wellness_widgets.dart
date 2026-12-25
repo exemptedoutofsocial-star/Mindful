@@ -427,6 +427,27 @@ class _SubjectFocusSummaryCardState
                 ),
               ],
             ),
+            Builder(builder: (context) {
+              final suggestions = StudyProgress.quickSubjectSuggestions
+                  .where((s) => !subjects
+                      .any((cur) => cur.toLowerCase() == s.toLowerCase()))
+                  .toList();
+              if (suggestions.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: suggestions
+                      .map((s) => ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text("+ $s", style: const TextStyle(fontSize: 11)),
+                            onPressed: () => cfgNotifier.addSubject(s),
+                          ))
+                      .toList(),
+                ),
+              );
+            }),
           ],
         ],
       ),
@@ -589,31 +610,85 @@ class _SubjectPickerSheetState extends ConsumerState<_SubjectPickerSheet> {
   }
 }
 
-/// 10-week (70-day) daily To-Do completion heatmap with gentle tap inspection.
+/// Full-width responsive Study Heatmap & Monthly Stats card:
+/// - Eliminates empty side gaps on wide tablets (dynamic week count via LayoutBuilder)
+/// - Shows month headers, weekday labels, and Less -> More legend
+/// - Shows Today's focused time, This Month's stats, and Best Day
+/// - Shows color-coded subject-wise distribution (This Month / All Time)
+/// - Tap any day to inspect focused time, tasks completed, and subject breakdown
 class TodoDailyHeatmapCard extends ConsumerStatefulWidget {
   const TodoDailyHeatmapCard({super.key});
 
   @override
-  ConsumerState<TodoDailyHeatmapCard> createState() => _TodoDailyHeatmapCardState();
+  ConsumerState<TodoDailyHeatmapCard> createState() =>
+      _TodoDailyHeatmapCardState();
 }
 
 class _TodoDailyHeatmapCardState extends ConsumerState<TodoDailyHeatmapCard> {
   String? _selectedKey;
+  bool _showMonthOnly = true;
+
+  static const List<String> _monthShort = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  static const List<Color> _subjectPalette = [
+    Color(0xFF4F8EF7), // Blue
+    Color(0xFF34C759), // Emerald
+    Color(0xFFFF9F0A), // Amber
+    Color(0xFFBF5AF2), // Purple
+    Color(0xFFFF375F), // Rose
+    Color(0xFF5AC8FA), // Cyan
+    Color(0xFFFFD60A), // Gold
+    Color(0xFF30D158), // Mint
+  ];
+
+  Color _colorForIndex(int index) =>
+      _subjectPalette[index % _subjectPalette.length];
 
   @override
   Widget build(BuildContext context) {
-    final heatmap = ref.watch(studyProgressProvider.select((v) => v.todoHeatmap));
-    final dailyGoal = ref.watch(studyProgressProvider.select((v) => v.dailyTodoGoal));
+    final progress = ref.watch(studyProgressProvider);
     final theme = Theme.of(context);
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final todayKey = StudyProgress.dateKeyOf(today);
 
-    const totalWeeks = 10;
-    const totalDays = totalWeeks * 7;
-    final start = today.subtract(const Duration(days: totalDays - 1));
     final activeKey = _selectedKey ?? todayKey;
-    final activeCount = heatmap[activeKey] ?? 0;
+    final activeTasks = progress.countForDate(activeKey);
+    final activeFocusMins = progress.focusedMinutesOn(activeKey);
+    final activeDaySubjects = progress.subjectMinutesOn(activeKey);
+
+    final todayFocusMins = progress.focusedMinutesOn(todayKey);
+    final todayTasks = progress.countForDate(todayKey);
+    final monthFocusMins = progress.focusedMinutesInMonth(now.year, now.month);
+    final monthTasks = progress.tasksDoneInMonth(now.year, now.month);
+    final monthActiveDays = progress.activeDaysInMonth(now.year, now.month);
+    final monthBestMins =
+        progress.bestDayFocusMinutesInMonth(now.year, now.month);
+    final monthName = _monthShort[(now.month - 1).clamp(0, 11)];
+
+    final rawDist = _showMonthOnly
+        ? progress.subjectMinutesInMonth(now.year, now.month)
+        : progress.subjectFocusMinutes;
+    final distEntries = rawDist.entries.where((e) => e.value > 0).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final distTotal =
+        distEntries.fold<int>(0, (sum, entry) => sum + entry.value);
+
+    // Align grid end to the end of the current week (Sunday) so rows stay Mon..Sun.
+    final weekEnd = today.add(Duration(days: DateTime.sunday - today.weekday));
 
     return RoundedContainer(
       padding: const EdgeInsets.all(14),
@@ -624,76 +699,415 @@ class _TodoDailyHeatmapCardState extends ConsumerState<TodoDailyHeatmapCard> {
             children: [
               const Expanded(
                 child: StyledText(
-                  "Daily To-Do Heatmap",
-                  fontSize: 14,
+                  "Study Heatmap & Monthly Stats",
+                  fontSize: 15,
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              StyledText(
-                "$activeKey: $activeCount done",
-                fontSize: 11,
-                isSubtitle: true,
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primaryContainer.withAlpha(140),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: StyledText(
+                  monthName,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ],
           ),
           const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              reverse: true,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: List.generate(totalWeeks, (weekIdx) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 5),
-                    child: Column(
-                      children: List.generate(7, (dayIdx) {
-                        final date = start.add(Duration(days: weekIdx * 7 + dayIdx));
-                        final key = StudyProgress.dateKeyOf(date);
-                        final count = heatmap[key] ?? 0;
-                        final isSelected = key == activeKey;
-                        final intensity = count == 0
-                            ? 0.0
-                            : (count / dailyGoal).clamp(0.25, 1.0);
-                        final cellColor = count == 0
-                            ? theme.colorScheme.surfaceContainerHighest.withAlpha(140)
-                            : Color.lerp(
-                                theme.colorScheme.primaryContainer,
-                                theme.colorScheme.primary,
-                                intensity,
-                              )!;
+          // Today / This Month / Best Day summary strip
+          Row(
+            children: [
+              Expanded(
+                child: _MiniStatBox(
+                  label: "Today",
+                  value: StudyProgress.formatMinutes(todayFocusMins),
+                  sub: "$todayTasks ${todayTasks == 1 ? 'task' : 'tasks'}",
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MiniStatBox(
+                  label: "$monthName Total",
+                  value: StudyProgress.formatMinutes(monthFocusMins),
+                  sub: "$monthActiveDays active • $monthTasks done",
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _MiniStatBox(
+                  label: "Best Day",
+                  value: StudyProgress.formatMinutes(monthBestMins),
+                  sub: "in $monthName",
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Full-width responsive heatmap (no empty left gap on wide tablets!)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const labelColWidth = 28.0;
+              const gap = 4.0;
+              const minCell = 14.0;
+              const maxCell = 22.0;
+              final available =
+                  (constraints.maxWidth - labelColWidth).clamp(120.0, 2000.0);
 
-                        return GestureDetector(
-                          onTap: () => setState(() => _selectedKey = key),
-                          child: Container(
-                            width: 18,
-                            height: 18,
-                            margin: const EdgeInsets.only(bottom: 5),
-                            decoration: BoxDecoration(
-                              color: cellColor,
-                              borderRadius: BorderRadius.circular(5),
-                              border: isSelected
-                                  ? Border.all(
-                                      color: theme.colorScheme.onSurface,
-                                      width: 1.5,
+              // Pick the ideal week count so cells fill 100% of the available width.
+              var totalWeeks = ((available + gap) / (18.0 + gap)).floor();
+              totalWeeks = totalWeeks.clamp(10, 28);
+              final cellSize =
+                  ((available - (totalWeeks - 1) * gap) / totalWeeks)
+                      .clamp(minCell, maxCell);
+              final totalDays = totalWeeks * 7;
+              final startDate =
+                  weekEnd.subtract(Duration(days: totalDays - 1));
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Month headers aligned to week columns
+                  Row(
+                    children: [
+                      const SizedBox(width: labelColWidth),
+                      Expanded(
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: List.generate(totalWeeks, (w) {
+                            final weekStart =
+                                startDate.add(Duration(days: w * 7));
+                            final prevWeekStart = w > 0
+                                ? startDate.add(Duration(days: (w - 1) * 7))
+                                : null;
+                            final showMonth = prevWeekStart == null ||
+                                weekStart.month != prevWeekStart.month;
+                            return SizedBox(
+                              width: cellSize,
+                              child: showMonth
+                                  ? Text(
+                                      _monthShort[weekStart.month - 1],
+                                      softWrap: false,
+                                      overflow: TextOverflow.visible,
+                                      style: TextStyle(
+                                        fontSize: 9,
+                                        color: theme.hintColor,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     )
                                   : null,
-                            ),
-                          ),
-                        );
-                      }),
-                    ),
-                  );
-                }),
+                            );
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  // Weekday labels + grid columns filling the full width
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: labelColWidth,
+                        child: Column(
+                          children: List.generate(7, (d) {
+                            final label = switch (d) {
+                              0 => 'Mon',
+                              2 => 'Wed',
+                              4 => 'Fri',
+                              _ => '',
+                            };
+                            return SizedBox(
+                              height: cellSize + (d < 6 ? gap : 0),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  label,
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    color: theme.hintColor,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }),
+                        ),
+                      ),
+                      Expanded(
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: List.generate(totalWeeks, (w) {
+                            return Column(
+                              children: List.generate(7, (d) {
+                                final date =
+                                    startDate.add(Duration(days: w * 7 + d));
+                                final isFuture = date.isAfter(today);
+                                final key = StudyProgress.dateKeyOf(date);
+                                final tasks = progress.countForDate(key);
+                                final focusMins =
+                                    progress.focusedMinutesOn(key);
+                                final isSelected = key == activeKey;
+                                final isToday = key == todayKey;
+
+                                // Combine focus time (60m = 1.0) & tasks against daily goal
+                                final taskScore =
+                                    tasks / progress.dailyTodoGoal;
+                                final focusScore = focusMins / 90.0;
+                                final combined =
+                                    (taskScore + focusScore).clamp(0.0, 1.0);
+
+                                final cellColor = isFuture
+                                    ? Colors.transparent
+                                    : combined <= 0.0
+                                        ? theme
+                                            .colorScheme.surfaceContainerHighest
+                                            .withAlpha(155)
+                                        : Color.lerp(
+                                            theme.colorScheme.primaryContainer,
+                                            theme.colorScheme.primary,
+                                            combined.clamp(0.28, 1.0),
+                                          )!;
+
+                                return GestureDetector(
+                                  onTap: isFuture
+                                      ? null
+                                      : () =>
+                                          setState(() => _selectedKey = key),
+                                  child: Container(
+                                    width: cellSize,
+                                    height: cellSize,
+                                    margin: EdgeInsets.only(
+                                      bottom: d < 6 ? gap : 0,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: cellColor,
+                                      borderRadius: BorderRadius.circular(
+                                        (cellSize * 0.28).clamp(3.0, 6.0),
+                                      ),
+                                      border: isFuture
+                                          ? null
+                                          : isSelected
+                                              ? Border.all(
+                                                  color: theme
+                                                      .colorScheme.onSurface,
+                                                  width: 1.6,
+                                                )
+                                              : isToday
+                                                  ? Border.all(
+                                                      color: theme
+                                                          .colorScheme.primary
+                                                          .withAlpha(190),
+                                                      width: 1.1,
+                                                    )
+                                                  : null,
+                                    ),
+                                  ),
+                                );
+                              }),
+                            );
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+          // Selected day readout + Less -> More legend
+          Row(
+            children: [
+              Expanded(
+                child: StyledText(
+                  "$activeKey: ${StudyProgress.formatMinutes(activeFocusMins)} focused • $activeTasks ${activeTasks == 1 ? 'task' : 'tasks'}",
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              Text(
+                "Less ",
+                style: TextStyle(fontSize: 9, color: theme.hintColor),
+              ),
+              ...List.generate(4, (lvl) {
+                final c = lvl == 0
+                    ? theme.colorScheme.surfaceContainerHighest.withAlpha(155)
+                    : Color.lerp(
+                        theme.colorScheme.primaryContainer,
+                        theme.colorScheme.primary,
+                        lvl / 3.0,
+                      )!;
+                return Container(
+                  width: 9,
+                  height: 9,
+                  margin: const EdgeInsets.only(right: 2),
+                  decoration: BoxDecoration(
+                    color: c,
+                    borderRadius: BorderRadius.circular(2.5),
+                  ),
+                );
+              }),
+              Text(
+                " More",
+                style: TextStyle(fontSize: 9, color: theme.hintColor),
+              ),
+            ],
+          ),
+          if (activeDaySubjects.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: activeDaySubjects.entries
+                  .where((e) => e.value > 0)
+                  .map((entry) => Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest
+                              .withAlpha(120),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: StyledText(
+                          "${entry.key}: ${StudyProgress.formatMinutes(entry.value)}",
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ))
+                  .toList(),
+            ),
+          ],
+          const SizedBox(height: 14),
+          // Subject-wise Distribution (This Month / All Time)
+          Row(
+            children: [
+              const Expanded(
+                child: StyledText(
+                  "Subject Distribution",
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                segments: [
+                  ButtonSegment(
+                    value: true,
+                    label: Text(monthName, style: const TextStyle(fontSize: 11)),
+                  ),
+                  const ButtonSegment(
+                    value: false,
+                    label: Text("All", style: TextStyle(fontSize: 11)),
+                  ),
+                ],
+                selected: {_showMonthOnly},
+                onSelectionChanged: (s) =>
+                    setState(() => _showMonthOnly = s.first),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (distEntries.isEmpty)
+            const StyledText(
+              "Start a Focus, Pomodoro, or Offline session tagged with a subject (Maths, Japanese, Hindi...) to see your distribution here.",
+              fontSize: 11,
+              isSubtitle: true,
+            )
+          else ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: SizedBox(
+                height: 12,
+                width: double.infinity,
+                child: Row(
+                  children: List.generate(distEntries.length, (i) {
+                    return Expanded(
+                      flex: distEntries[i].value,
+                      child: Container(
+                        color: _colorForIndex(i),
+                      ),
+                    );
+                  }),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 6),
-          const StyledText(
-            "Empty days are fine — rest is part of steady progress.",
-            fontSize: 11,
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              children: List.generate(distEntries.length, (i) {
+                final entry = distEntries[i];
+                final pct = distTotal > 0
+                    ? ((entry.value * 100) / distTotal).round()
+                    : 0;
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: _colorForIndex(i),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    StyledText(
+                      "${entry.key} • ${StudyProgress.formatMinutes(entry.value)} ($pct%)",
+                      fontSize: 11,
+                    ),
+                  ],
+                );
+              }),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniStatBox extends StatelessWidget {
+  const _MiniStatBox({
+    required this.label,
+    required this.value,
+    required this.sub,
+  });
+
+  final String label;
+  final String value;
+  final String sub;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withAlpha(110),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          StyledText(label, fontSize: 10, isSubtitle: true),
+          const SizedBox(height: 2),
+          StyledText(value, fontSize: 15, fontWeight: FontWeight.bold),
+          StyledText(
+            sub,
+            fontSize: 10,
             isSubtitle: true,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
         ],
       ),
@@ -1093,311 +1507,3 @@ class _MessageDelayVaultCardState extends ConsumerState<MessageDelayVaultCard> {
   }
 }
 
-/// Supportive toolkit tailored for ADHD-I, OCD, and anxious attachment:
-/// - "If-Then" launch cue (reduces decision fatigue)
-/// - "One Tiny Step" 2-minute gentle starter timer
-/// - Single-pass 4-4-4 breathing reset + editable anchor note
-class GentleSupportToolkitCard extends ConsumerStatefulWidget {
-  const GentleSupportToolkitCard({super.key, this.topPendingTaskTitle});
-
-  final String? topPendingTaskTitle;
-
-  @override
-  ConsumerState<GentleSupportToolkitCard> createState() =>
-      _GentleSupportToolkitCardState();
-}
-
-class _GentleSupportToolkitCardState
-    extends ConsumerState<GentleSupportToolkitCard> {
-  Timer? _tinyTimer;
-  int _tinySecondsLeft = 0;
-
-  Timer? _breathTimer;
-  int _breathPhase = -1; // -1 idle, 0 inhale, 1 hold, 2 exhale
-  int _breathTick = 0;
-  bool _completedSinglePass = false;
-
-  bool _editingAnchor = false;
-  final _anchorController = TextEditingController();
-  bool _editingCue = false;
-  final _cueController = TextEditingController();
-
-  @override
-  void dispose() {
-    _tinyTimer?.cancel();
-    _breathTimer?.cancel();
-    _anchorController.dispose();
-    _cueController.dispose();
-    super.dispose();
-  }
-
-  void _toggleTinyStep() {
-    if (_tinySecondsLeft > 0) {
-      _tinyTimer?.cancel();
-      setState(() => _tinySecondsLeft = 0);
-      return;
-    }
-    setState(() => _tinySecondsLeft = 120);
-    _tinyTimer?.cancel();
-    _tinyTimer = Timer.periodic(const Duration(seconds: 1), (t) async {
-      if (!mounted) {
-        t.cancel();
-        return;
-      }
-      if (_tinySecondsLeft <= 1) {
-        t.cancel();
-        setState(() => _tinySecondsLeft = 0);
-        await ref
-            .read(studyProgressProvider.notifier)
-            .awardXp(10, countStreakActivity: true);
-        if (mounted) {
-          context.showSnackAlert(
-            "You started! (+10 XP). Continue if you feel like it, or stop proudly.",
-          );
-        }
-      } else {
-        setState(() => _tinySecondsLeft--);
-      }
-    });
-  }
-
-  // Single-pass breathing cycle: prevents compulsive repeated reassurance-checking.
-  void _toggleBreathing() {
-    if (_breathPhase >= 0) {
-      _breathTimer?.cancel();
-      setState(() {
-        _breathPhase = -1;
-        _breathTick = 0;
-      });
-      return;
-    }
-    setState(() {
-      _breathPhase = 0;
-      _breathTick = 4;
-      _completedSinglePass = false;
-    });
-    _breathTimer?.cancel();
-    _breathTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted) {
-        t.cancel();
-        return;
-      }
-      if (_breathTick > 1) {
-        setState(() => _breathTick--);
-      } else if (_breathPhase < 2) {
-        setState(() {
-          _breathPhase++;
-          _breathTick = 4;
-        });
-      } else {
-        t.cancel();
-        setState(() {
-          _breathPhase = -1;
-          _breathTick = 0;
-          _completedSinglePass = true;
-        });
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final anchor = ref.watch(studyProgressProvider.select((v) => v.calmAnchorNote));
-    final ifThenCue = ref.watch(studyConfigProvider.select((v) => v.ifThenCue));
-    final theme = Theme.of(context);
-    final taskHint = widget.topPendingTaskTitle;
-    final breathLabel = switch (_breathPhase) {
-      0 => "Inhale... $_breathTick",
-      1 => "Hold... $_breathTick",
-      2 => "Exhale... $_breathTick",
-      _ => _completedSinglePass ? "Done — return to step" : "1 Calm Breath",
-    };
-
-    return RoundedContainer(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const StyledText(
-            "Gentle Focus & Calm Toolkit",
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-          ),
-          const SizedBox(height: 4),
-          const StyledText(
-            "Low-friction starts, single-pass calm resets, and clear If–Then cues.",
-            fontSize: 11,
-            isSubtitle: true,
-          ),
-          const SizedBox(height: 10),
-          // If-Then Launch Cue (ADHD-I)
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primaryContainer.withAlpha(120),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: _editingCue
-                ? Column(
-                    children: [
-                      TextField(
-                        controller: _cueController,
-                        decoration: const InputDecoration(
-                          hintText: "e.g. When Anki hits 0 → open Maths Ch. 1",
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: () => setState(() => _editingCue = false),
-                            child: const Text("Cancel"),
-                          ),
-                          FilledButton.tonal(
-                            onPressed: () async {
-                              final cfg = ref.read(studyConfigProvider);
-                              await ref.read(studyConfigProvider.notifier).update(
-                                    cfg.copyWith(ifThenCue: _cueController.text.trim()),
-                                  );
-                              if (mounted) setState(() => _editingCue = false);
-                            },
-                            child: const Text("Save"),
-                          ),
-                        ],
-                      ),
-                    ],
-                  )
-                : Row(
-                    children: [
-                      const Icon(FluentIcons.flash_20_regular, size: 16),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: StyledText(
-                          ifThenCue.isEmpty
-                              ? "If–Then cue: tap edit (e.g. After Anki → Maths)"
-                              : "If–Then: $ifThenCue",
-                          fontSize: 12,
-                          isSubtitle: ifThenCue.isEmpty,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: "Edit If-Then cue",
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(FluentIcons.edit_20_regular, size: 16),
-                        onPressed: () {
-                          _cueController.text = ifThenCue;
-                          setState(() => _editingCue = true);
-                        },
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 8),
-          // Personal Grounding Anchor
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.secondaryContainer.withAlpha(150),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: _editingAnchor
-                ? Column(
-                    children: [
-                      TextField(
-                        controller: _anchorController,
-                        maxLines: 2,
-                        decoration: const InputDecoration(
-                          hintText: "Write a calm note for anxious moments...",
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: () => setState(() => _editingAnchor = false),
-                            child: const Text("Cancel"),
-                          ),
-                          FilledButton.tonal(
-                            onPressed: () async {
-                              await ref
-                                  .read(studyProgressProvider.notifier)
-                                  .setCalmAnchorNote(_anchorController.text);
-                              if (mounted) setState(() => _editingAnchor = false);
-                            },
-                            child: const Text("Save"),
-                          ),
-                        ],
-                      ),
-                    ],
-                  )
-                : Row(
-                    children: [
-                      Expanded(
-                        child: StyledText(
-                          "“$anchor”",
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: "Edit anchor note",
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(FluentIcons.edit_20_regular, size: 16),
-                        onPressed: () {
-                          _anchorController.text = anchor;
-                          setState(() => _editingAnchor = true);
-                        },
-                      ),
-                    ],
-                  ),
-          ),
-          const SizedBox(height: 10),
-          // One Tiny Step + Single-Pass Calm Breath
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  icon: Icon(
-                    _tinySecondsLeft > 0
-                        ? FluentIcons.stop_20_filled
-                        : FluentIcons.play_20_filled,
-                    size: 16,
-                  ),
-                  label: Text(
-                    _tinySecondsLeft > 0
-                        ? "Tiny step: ${(_tinySecondsLeft ~/ 60)}:${(_tinySecondsLeft % 60).toString().padLeft(2, '0')}"
-                        : (taskHint != null
-                            ? "Just 2 min: $taskHint"
-                            : "2-min Tiny Step"),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onPressed: _toggleTinyStep,
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                icon: Icon(
-                  _breathPhase >= 0
-                      ? FluentIcons.pause_20_regular
-                      : FluentIcons.heart_pulse_20_regular,
-                  size: 16,
-                ),
-                label: Text(breathLabel),
-                onPressed: _toggleBreathing,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}

@@ -4,6 +4,8 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
+import android.view.View
 import android.widget.RemoteViews
 import com.mindful.android.R
 import com.mindful.android.helpers.storage.SharedPrefsHelper
@@ -13,8 +15,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Apple Liquid Glass style home-screen widget showing pending Daily To-Do tasks,
- * daily goal progress, compassionate streak, and XP level.
+ * Apple Liquid Glass style home-screen widget synced with the Statistics To-Do list,
+ * showing up to 4 tasks with individual ▶ focus buttons, a top-right + button to add
+ * a task, daily goal progress, today's focused time, streak, and XP level.
  */
 class DailyTodoWidgetProvider : AppWidgetProvider() {
 
@@ -29,6 +32,36 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        private val ROW_IDS = intArrayOf(
+            R.id.widget_todo_row_1,
+            R.id.widget_todo_row_2,
+            R.id.widget_todo_row_3,
+            R.id.widget_todo_row_4,
+        )
+        private val ROW_TEXT_IDS = intArrayOf(
+            R.id.widget_todo_row_text_1,
+            R.id.widget_todo_row_text_2,
+            R.id.widget_todo_row_text_3,
+            R.id.widget_todo_row_text_4,
+        )
+        private val ROW_PLAY_IDS = intArrayOf(
+            R.id.widget_todo_row_play_1,
+            R.id.widget_todo_row_play_2,
+            R.id.widget_todo_row_play_3,
+            R.id.widget_todo_row_play_4,
+        )
+
+        private fun formatMinutes(minutes: Int): String {
+            val safe = minutes.coerceAtLeast(0)
+            val h = safe / 60
+            val m = safe % 60
+            return when {
+                h == 0 -> "${m}m"
+                m == 0 -> "${h}h"
+                else -> "${h}h ${m}m"
+            }
+        }
+
         fun updateAppWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
@@ -39,7 +72,7 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
             val rawProgress = SharedPrefsHelper.getSetStudyProgressJson(context, null)
             val todayKey = DateTimeUtils.todayDateKey()
 
-            val pendingTitles = mutableListOf<String>()
+            val pendingTasks = mutableListOf<String>()
             var totalPending = 0
             var doneToday = 0
 
@@ -49,12 +82,13 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
                     val obj = arr.optJSONObject(i) ?: continue
                     val isDone = obj.optBoolean("isDone", false)
                     val completedDate = obj.optString("completedDateKey", "")
+                    val title = obj.optString("title", "").trim()
                     if (isDone) {
                         if (completedDate == todayKey) doneToday++
-                    } else {
+                    } else if (title.isNotEmpty()) {
                         totalPending++
-                        if (pendingTitles.size < 4) {
-                            pendingTitles.add("○  ${obj.optString("title", "")}")
+                        if (pendingTasks.size < 4) {
+                            pendingTasks.add(title)
                         }
                     }
                 }
@@ -63,6 +97,7 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
             var dailyGoal = 3
             var streak = 0
             var xp = 0
+            var todayFocusMins = 0
             var doneForToday = false
             runCatching {
                 val obj = if (rawProgress.isBlank() || rawProgress == "{}") JSONObject() else JSONObject(rawProgress)
@@ -74,6 +109,10 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
                 if (heatmap != null && heatmap.has(todayKey)) {
                     doneToday = maxOf(doneToday, heatmap.optInt(todayKey, 0))
                 }
+                val dailyFocus = obj.optJSONObject("dailyFocusMinutes")
+                if (dailyFocus != null && dailyFocus.has(todayKey)) {
+                    todayFocusMins = dailyFocus.optInt(todayKey, 0).coerceAtLeast(0)
+                }
             }
 
             val level = (xp / 100) + 1
@@ -83,31 +122,64 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
                 R.id.widget_todo_title,
                 when {
                     doneForToday -> "Rest & Recharge"
-                    totalPending == 0 && doneToday > 0 -> "Daily To-Do • Complete"
+                    totalPending == 0 && doneToday > 0 -> "To-Do • Complete"
                     totalPending == 0 -> "Daily To-Do"
-                    else -> "Daily To-Do • $totalPending left"
+                    else -> "To-Do • $totalPending left"
                 }
             )
             views.setTextViewText(R.id.widget_todo_badge, "$doneToday/$dailyGoal")
             views.setProgressBar(R.id.widget_todo_progress, 100, pct, false)
-            views.setTextViewText(
-                R.id.widget_todo_list,
-                when {
-                    doneForToday -> "You marked today done.\nOne gentle breath — rest well."
-                    pendingTitles.isEmpty() && doneToday > 0 -> "All done for today.\nProgress > perfection."
-                    pendingTitles.isEmpty() -> "Tap to add one tiny step."
-                    else -> pendingTitles.joinToString("\n")
-                }
-            )
-            views.setTextViewText(R.id.widget_todo_xp, "Lv.$level  •  $xp XP")
-            views.setTextViewText(R.id.widget_todo_streak, "✦ ${streak}d")
 
-            // Safe route into the Daily To-Do & Progress tab
-            val openPendingIntent = AppUtils.getPendingIntentForMindfulUri(
+            val statsIntent = AppUtils.getPendingIntentForMindfulUri(
                 context,
                 "com.mindful.android://open/study?tab=4",
             )
-            views.setOnClickPendingIntent(R.id.widget_todo_root, openPendingIntent)
+            val addTodoIntent = AppUtils.getPendingIntentForMindfulUri(
+                context,
+                "com.mindful.android://open/study?tab=4&addTodo=1",
+            )
+
+            views.setOnClickPendingIntent(R.id.widget_todo_root, statsIntent)
+            views.setOnClickPendingIntent(R.id.widget_todo_add_btn, addTodoIntent)
+
+            if (pendingTasks.isEmpty() || doneForToday) {
+                views.setViewVisibility(R.id.widget_todo_empty, View.VISIBLE)
+                views.setTextViewText(
+                    R.id.widget_todo_empty,
+                    when {
+                        doneForToday -> "You marked today done.\nRest well and recharge."
+                        doneToday > 0 -> "All done for today!\nTap + to add another task."
+                        else -> "No tasks yet.\nTap + in the corner to add one."
+                    }
+                )
+                for (i in ROW_IDS.indices) {
+                    views.setViewVisibility(ROW_IDS[i], View.GONE)
+                }
+            } else {
+                views.setViewVisibility(R.id.widget_todo_empty, View.GONE)
+                for (i in ROW_IDS.indices) {
+                    if (i < pendingTasks.size) {
+                        val title = pendingTasks[i]
+                        views.setViewVisibility(ROW_IDS[i], View.VISIBLE)
+                        views.setTextViewText(ROW_TEXT_IDS[i], "○  $title")
+                        views.setOnClickPendingIntent(ROW_TEXT_IDS[i], statsIntent)
+                        val encodedTask = Uri.encode(title)
+                        val playIntent = AppUtils.getPendingIntentForMindfulUri(
+                            context,
+                            "com.mindful.android://open/study?tab=0&focusTask=$encodedTask",
+                        )
+                        views.setOnClickPendingIntent(ROW_PLAY_IDS[i], playIntent)
+                    } else {
+                        views.setViewVisibility(ROW_IDS[i], View.GONE)
+                    }
+                }
+            }
+
+            views.setTextViewText(
+                R.id.widget_todo_xp,
+                "Lv.$level • $xp XP • ${formatMinutes(todayFocusMins)} today",
+            )
+            views.setTextViewText(R.id.widget_todo_streak, "✦ ${streak}d")
 
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }

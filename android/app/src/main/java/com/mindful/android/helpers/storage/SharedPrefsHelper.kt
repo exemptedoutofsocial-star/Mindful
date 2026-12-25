@@ -466,11 +466,24 @@ object SharedPrefsHelper {
         if (subject.isEmpty() || minutes <= 0) return false
         checkAndInitializeListenablePrefs(context)
         return runCatching {
+            val todayKey = com.mindful.android.utils.DateTimeUtils.todayDateKey()
             val existing = mListenablePrefs!!.getString(PREF_KEY_STUDY_PROGRESS, "{}") ?: "{}"
             val obj = if (existing.isBlank() || existing == "{}") JSONObject() else JSONObject(existing)
+
             val subjectsObj = obj.optJSONObject("subjectFocusMinutes") ?: JSONObject()
             subjectsObj.put(subject, subjectsObj.optInt(subject, 0) + minutes)
             obj.put("subjectFocusMinutes", subjectsObj)
+
+            val dailyFocusObj = obj.optJSONObject("dailyFocusMinutes") ?: JSONObject()
+            dailyFocusObj.put(todayKey, dailyFocusObj.optInt(todayKey, 0) + minutes)
+            obj.put("dailyFocusMinutes", dailyFocusObj)
+
+            val dailySubjectObj = obj.optJSONObject("dailySubjectMinutes") ?: JSONObject()
+            val todaySubjectObj = dailySubjectObj.optJSONObject(todayKey) ?: JSONObject()
+            todaySubjectObj.put(subject, todaySubjectObj.optInt(subject, 0) + minutes)
+            dailySubjectObj.put(todayKey, todaySubjectObj)
+            obj.put("dailySubjectMinutes", dailySubjectObj)
+
             mListenablePrefs!!.edit().putString(PREF_KEY_STUDY_PROGRESS, obj.toString()).apply()
             true
         }.getOrDefault(false)

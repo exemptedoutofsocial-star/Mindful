@@ -73,6 +73,7 @@ class OfflineLearningExpiryReceiver : BroadcastReceiver() {
             alarm.cancel(pending)
             pending.cancel()
             NotificationHelper.toggleDnd(context, DndWakeLock.OFFLINE_LEARNING, false)
+            runCatching { com.mindful.android.widgets.DailyTodoWidgetProvider.refreshAll(context) }
         }
     }
 }

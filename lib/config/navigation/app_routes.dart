@@ -101,9 +101,15 @@ class AppRoutes {
           selectedDay: context.resolveParam<DateTime>("day"),
         ),
 
-    /// Study Hub (Pomodoro, Offline Learning, Study Filters, Morning Anki, Daily To-Do)
-    studyPath: (context) => StudyHubScreen(
-          initialTabIndex: context.resolveParam<int>("tab"),
-        ),
+    /// Study Hub (Pomodoro, Offline Learning, Study Filters, Morning Anki, Statistics & To-Do)
+    studyPath: (context) {
+      final addTodoParam = context.resolveParam<String>("addTodo");
+      final autoFocusAddTodo = addTodoParam == "1" || addTodoParam == "true";
+      return StudyHubScreen(
+        initialTabIndex: context.resolveParam<int>("tab"),
+        autoFocusAddTodo: autoFocusAddTodo,
+        suggestedFocusTask: context.resolveParam<String>("focusTask"),
+      );
+    },
   };
 }

@@ -307,21 +307,34 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       final cfgRaw = await MethodChannelService.instance.getStudyConfigJson();
       final cfg = StudyConfig.fromJsonString(cfgRaw);
       final raw = await MethodChannelService.instance.getStudyProgressJson();
+      final now = DateTime.now();
+      final todayKey = StudyProgress.dateKeyOf(now);
       final base = StudyProgress.fromJsonString(raw);
       final next = awardBonusXp
-          ? base.withCompassionateActivity(DateTime.now())
+          ? base.withCompassionateActivity(now)
           : base;
       final subjectMap = Map<String, int>.from(next.subjectFocusMinutes);
+      final dailyFocusMap = Map<String, int>.from(next.dailyFocusMinutes);
+      final dailySubjectMap = next.dailySubjectMinutes.map(
+        (k, v) => MapEntry(k, Map<String, int>.from(v)),
+      );
       if (completedMinutes > 0) {
         final key = cfg.activeSubjectTag.trim().isNotEmpty
             ? cfg.activeSubjectTag.trim()
             : cfg.availableSubjects.first;
         subjectMap[key] = (subjectMap[key] ?? 0) + completedMinutes;
+        dailyFocusMap[todayKey] =
+            (dailyFocusMap[todayKey] ?? 0) + completedMinutes;
+        final todaySubjects =
+            dailySubjectMap.putIfAbsent(todayKey, () => <String, int>{});
+        todaySubjects[key] = (todaySubjects[key] ?? 0) + completedMinutes;
       }
       final updated = next
           .copyWith(
             xpTotal: awardBonusXp ? next.xpTotal + 25 : next.xpTotal,
             subjectFocusMinutes: subjectMap,
+            dailyFocusMinutes: dailyFocusMap,
+            dailySubjectMinutes: dailySubjectMap,
           )
           .withUnlockedRewards();
       await MethodChannelService.instance

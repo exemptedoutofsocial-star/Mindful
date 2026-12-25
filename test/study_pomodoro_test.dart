@@ -284,4 +284,43 @@ void main() {
     expect(StudyProgress.formatMinutes(60), '1h');
     expect(StudyProgress.formatMinutes(130), '2h 10m');
   });
+
+  test('dailyFocusMinutes and dailySubjectMinutes monthly stats round-trip', () {
+    final progress = StudyProgress(
+      todoHeatmap: const {
+        '2026-12-24': 2,
+        '2026-12-25': 1,
+        '2026-11-30': 3,
+      },
+      dailyFocusMinutes: const {
+        '2026-12-24': 75,
+        '2026-12-25': 45,
+        '2026-11-30': 60,
+      },
+      dailySubjectMinutes: const {
+        '2026-12-24': {'Maths': 50, 'Japanese': 25},
+        '2026-12-25': {'Hindi': 45},
+        '2026-11-30': {'Maths': 60},
+      },
+    );
+
+    final decoded = StudyProgress.fromJsonString(jsonEncode(progress.toJson()));
+    expect(decoded.focusedMinutesOn('2026-12-24'), 75);
+    expect(decoded.subjectMinutesOn('2026-12-24')['Maths'], 50);
+    expect(decoded.focusedMinutesInMonth(2026, 12), 120);
+    expect(decoded.tasksDoneInMonth(2026, 12), 3);
+    expect(decoded.activeDaysInMonth(2026, 12), 2);
+    expect(decoded.bestDayFocusMinutesInMonth(2026, 12), 75);
+    final decSubjects = decoded.subjectMinutesInMonth(2026, 12);
+    expect(decSubjects['Maths'], 50);
+    expect(decSubjects['Japanese'], 25);
+    expect(decSubjects['Hindi'], 45);
+    expect(decSubjects.containsKey('Other'), isFalse);
+
+    // Older JSON missing daily maps defaults cleanly
+    final oldDecoded = StudyProgress.fromJsonString('{"xpTotal":100}');
+    expect(oldDecoded.dailyFocusMinutes, isEmpty);
+    expect(oldDecoded.dailySubjectMinutes, isEmpty);
+    expect(oldDecoded.focusedMinutesInMonth(2026, 12), 0);
+  });
 }
