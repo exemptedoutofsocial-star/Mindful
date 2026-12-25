@@ -137,9 +137,18 @@ jobs:
 
           def gcsMirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
 
-          def prependMirror = { repoHandler ->
+          def prependMirror = { repoHandler, boolean ensurePluginRepos = false ->
               if (repoHandler == null) return
               try {
+                  if (ensurePluginRepos) {
+                      if (repoHandler.isEmpty()) {
+                          repoHandler.google()
+                          repoHandler.gradlePluginPortal()
+                          repoHandler.mavenCentral()
+                      }
+                  } else if (repoHandler.isEmpty()) {
+                      return
+                  }
                   def existing = repoHandler.find {
                       it instanceof MavenArtifactRepository &&
                           it.url.toString().startsWith(gcsMirrorUrl)
@@ -161,24 +170,23 @@ jobs:
           }
 
           gradle.beforeSettings { settings ->
-              prependMirror(settings.pluginManagement.repositories)
-              prependMirror(settings.buildscript.repositories)
+              prependMirror(settings.pluginManagement.repositories, true)
           }
 
           gradle.settingsEvaluated { settings ->
-              prependMirror(settings.pluginManagement.repositories)
-              prependMirror(settings.buildscript.repositories)
-              prependMirror(settings.dependencyResolutionManagement.repositories)
+              prependMirror(settings.pluginManagement.repositories, true)
+              prependMirror(settings.buildscript.repositories, false)
+              prependMirror(settings.dependencyResolutionManagement.repositories, false)
           }
 
           gradle.beforeProject { project ->
-              prependMirror(project.buildscript.repositories)
-              prependMirror(project.repositories)
+              prependMirror(project.buildscript.repositories, false)
+              prependMirror(project.repositories, false)
           }
 
           gradle.afterProject { project ->
-              prependMirror(project.buildscript.repositories)
-              prependMirror(project.repositories)
+              prependMirror(project.buildscript.repositories, false)
+              prependMirror(project.repositories, false)
           }
           EOF
 
