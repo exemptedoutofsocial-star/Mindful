@@ -603,4 +603,9 @@ class MethodChannelService {
       await _methodChannel
           .invokeMapMethod<String, dynamic>('getYoutubeEngineStatus') ??
       const {};
+
+  Future<Map<String, dynamic>> getActiveMandatoryStudySchedule() async =>
+      await _methodChannel
+          .invokeMapMethod<String, dynamic>('getActiveMandatoryStudySchedule') ??
+      const {'isActive': false};
 }

@@ -49,9 +49,14 @@ class DeviceBootReceiver : BroadcastReceiver() {
                     // Register channels before starting foreground services
                     NotificationHelper.registerNotificationChannels(context.applicationContext)
 
-                    // Reschedule midnight reset task and morning planner
+                    // Reschedule midnight reset task, morning planner, and fixed study schedules
                     AlarmTasksSchedulingHelper.scheduleMidnightResetTask(context, false)
                     AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
+                    AlarmTasksSchedulingHelper.scheduleFixedStudySchedules(context)
+                    com.mindful.android.receivers.alarm.StudyScheduleReceiver.enforceActiveWindow(
+                        context,
+                        launchUi = true,
+                    )
 
                     val studyCfg = com.mindful.android.models.StudyConfig.fromJson(
                         SharedPrefsHelper.getSetStudyConfigJson(context, null)

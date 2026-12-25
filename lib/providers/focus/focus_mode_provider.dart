@@ -241,12 +241,12 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   /// Ends the active focus session, updating its status based on success or failure.
   ///
   /// Updates the session in the database and stops the focus session service.
-  Future<void> giveUpOrFinishFocusSession({
+  Future<bool> giveUpOrFinishFocusSession({
     required bool isTheSessionSuccessful,
     required bool isFiniteSession,
     int? completedWorkSeconds,
   }) async {
-    if (state.activeSession.value == null || _finishingSession) return;
+    if (state.activeSession.value == null || _finishingSession) return false;
     _finishingSession = true;
     try {
       // Ask native policy before changing the persisted session or cancelling its timer.
@@ -254,7 +254,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
           await MethodChannelService.instance.giveUpOrFinishFocusSession(
         isTheSessionSuccessful: isTheSessionSuccessful,
       );
-      if (!stopped || state.activeSession.value == null) return;
+      if (!stopped || state.activeSession.value == null) return false;
       _activeSessionTimer?.cancel();
 
       final session = state.activeSession.value!;
@@ -294,6 +294,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       } else if (completedMinutes >= 1) {
         _recordFocusProgress(completedMinutes, awardBonusXp: false);
       }
+      return true;
     } finally {
       _finishingSession = false;
     }

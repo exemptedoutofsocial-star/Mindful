@@ -289,12 +289,20 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen> {
 
     if (!confirm) return;
 
-    _isPoppingTriggered = true;
-    await ref.read(focusModeProvider.notifier).giveUpOrFinishFocusSession(
-          isTheSessionSuccessful: !isFinite,
-          isFiniteSession: isFinite,
-        );
+    final stopped =
+        await ref.read(focusModeProvider.notifier).giveUpOrFinishFocusSession(
+              isTheSessionSuccessful: !isFinite,
+              isFiniteSession: isFinite,
+            );
+    if (!stopped) {
+      if (!mounted) return;
+      context.showSnackAlert(
+        "This session is locked by your mandatory study schedule or Invincible Mode.",
+      );
+      return;
+    }
 
+    _isPoppingTriggered = true;
     if (isFinite) {
       await Future.delayed(1.seconds);
 

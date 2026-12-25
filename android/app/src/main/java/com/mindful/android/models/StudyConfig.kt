@@ -19,6 +19,7 @@ data class StudyConfig(
     val youtubeBlockUnreadableMetadata: Boolean = false,
     val youtubeBlockHomeScreen: Boolean = true,
     val youtubeBlockPipOutsideApp: Boolean = true,
+    val youtubeBlockComments: Boolean = true,
 
     // Chrome Study Allowlist (focus-session policy)
     val chromeStudyAllowlistEnabled: Boolean = false,
@@ -68,6 +69,9 @@ data class StudyConfig(
     val blockNotificationShadeInPomodoro: Boolean = false,
     val blockNotificationShadeInOffline: Boolean = false,
 
+    // Fixed Mandatory Study Schedules (auto-start normal Online Focus or Offline Learning)
+    val studySchedules: List<StudyScheduleWindow> = emptyList(),
+
     // Morning Planner & Mandatory Anki
     val morningPlannerEnabled: Boolean = false,
     val morningPlannerTod: Int = 7 * 60, // 7:00 AM
@@ -86,6 +90,21 @@ data class StudyConfig(
         get() = blockedYoutubeChannelIds.isNotEmpty() ||
             blockedYoutubeHandles.isNotEmpty() ||
             blockedYoutubeChannelNames.isNotEmpty()
+
+    fun activeStudyScheduleAt(nowMs: Long = System.currentTimeMillis()): Pair<StudyScheduleWindow, Int>? {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+        // Map Calendar.DAY_OF_WEEK (Sun=1..Sat=7) -> ISO (Mon=1..Sun=7)
+        val isoDay = if (calDow == java.util.Calendar.SUNDAY) 7 else calDow - 1
+        val prevIsoDay = if (isoDay == 1) 7 else isoDay - 1
+        val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        for (window in studySchedules) {
+            if (!window.isEnabled || window.startTod == window.endTod) continue
+            val rem = window.remainingMinutesAt(isoDay, prevIsoDay, minuteOfDay)
+            if (rem > 0) return window to rem
+        }
+        return null
+    }
 
     /** Evaluate policy changes natively; the Flutter controls are not a trust boundary. */
     fun weakens(previous: StudyConfig): Boolean {
@@ -115,9 +134,19 @@ data class StudyConfig(
                         !blockedYoutubeChannelNames.containsAll(previous.blockedYoutubeChannelNames)
                     )) ||
                 (previous.youtubeBlockUnreadableMetadata && !youtubeBlockUnreadableMetadata) ||
-                (previous.youtubeBlockHomeScreen && !youtubeBlockHomeScreen)
+                (previous.youtubeBlockHomeScreen && !youtubeBlockHomeScreen) ||
+                (previous.youtubeBlockComments && !youtubeBlockComments)
             )
+        val scheduleWeakened = previous.studySchedules.filter { it.isEnabled }.any { oldW ->
+            val match = studySchedules.firstOrNull { it.id == oldW.id && it.isEnabled }
+            match == null ||
+                match.durationMinutes() < oldW.durationMinutes() ||
+                !match.daysOfWeek.containsAll(oldW.daysOfWeek) ||
+                (oldW.mode == StudyScheduleWindow.MODE_OFFLINE &&
+                    match.mode == StudyScheduleWindow.MODE_FOCUS)
+        }
         return youtubeWeakened ||
+            scheduleWeakened ||
             (previous.youtubeBlockPipOutsideApp && !youtubeBlockPipOutsideApp) ||
             (previous.chromeStudyAllowlistEnabled && (!chromeStudyAllowlistEnabled ||
                 !previous.chromeAllowedSites.containsAll(chromeAllowedSites) ||
@@ -285,6 +314,7 @@ data class StudyConfig(
                     youtubeBlockUnreadableMetadata = obj.optBoolean("youtubeBlockUnreadableMetadata", false),
                     youtubeBlockHomeScreen = obj.optBoolean("youtubeBlockHomeScreen", true),
                     youtubeBlockPipOutsideApp = obj.optBoolean("youtubeBlockPipOutsideApp", true),
+                    youtubeBlockComments = obj.optBoolean("youtubeBlockComments", true),
                     chromeStudyAllowlistEnabled = obj.optBoolean("chromeStudyAllowlistEnabled", false),
                     chromeAllowedSites = rawChromeSites
                         .mapNotNull { parseStudyHost(it) }
@@ -325,6 +355,7 @@ data class StudyConfig(
                     blockNotificationShadeInFocus = obj.optBoolean("blockNotificationShadeInFocus", false),
                     blockNotificationShadeInPomodoro = obj.optBoolean("blockNotificationShadeInPomodoro", false),
                     blockNotificationShadeInOffline = obj.optBoolean("blockNotificationShadeInOffline", false),
+                    studySchedules = parseSchedules(obj.optJSONArray("studySchedules")),
                     morningPlannerEnabled = obj.optBoolean("morningPlannerEnabled", false),
                     morningPlannerTod = obj.optInt("morningPlannerTod", 7 * 60).coerceIn(0, 1439),
                     morningAnkiMandatory = obj.optBoolean("morningAnkiMandatory", false),
@@ -337,5 +368,99 @@ data class StudyConfig(
                 )
             }.getOrDefault(StudyConfig())
         }
+
+        private fun parseSchedules(arr: org.json.JSONArray?): List<StudyScheduleWindow> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<StudyScheduleWindow>()
+            for (i in 0 until arr.length().coerceAtMost(12)) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                val startTod = o.optInt("startTod", 17 * 60).coerceIn(0, 1439)
+                val endTod = o.optInt("endTod", 18 * 60).coerceIn(0, 1439)
+                if (startTod == endTod) continue
+                val mode = if (o.optString("mode", StudyScheduleWindow.MODE_FOCUS) == StudyScheduleWindow.MODE_OFFLINE) {
+                    StudyScheduleWindow.MODE_OFFLINE
+                } else {
+                    StudyScheduleWindow.MODE_FOCUS
+                }
+                val daysArr = o.optJSONArray("daysOfWeek")
+                val days = mutableSetOf<Int>()
+                if (daysArr != null) {
+                    for (j in 0 until daysArr.length()) {
+                        val d = daysArr.optInt(j, -1)
+                        if (d in 1..7) days.add(d)
+                    }
+                }
+                out.add(
+                    StudyScheduleWindow(
+                        id = id,
+                        label = o.optString("label", "Study Block").trim().ifBlank { "Study Block" },
+                        startTod = startTod,
+                        endTod = endTod,
+                        mode = mode,
+                        daysOfWeek = if (days.isNotEmpty()) days else setOf(1, 2, 3, 4, 5, 6, 7),
+                        isEnabled = o.optBoolean("isEnabled", true),
+                    )
+                )
+            }
+            return out
+        }
+    }
+}
+
+data class StudyScheduleWindow(
+    val id: String = "",
+    val label: String = "Study Block",
+    val startTod: Int = 17 * 60,
+    val endTod: Int = 18 * 60,
+    val mode: String = MODE_FOCUS,
+    val daysOfWeek: Set<Int> = setOf(1, 2, 3, 4, 5, 6, 7), // ISO: 1=Mon .. 7=Sun
+    val isEnabled: Boolean = true,
+) {
+    companion object {
+        const val MODE_FOCUS = "focus"
+        const val MODE_OFFLINE = "offline"
+    }
+
+    fun durationMinutes(): Int =
+        if (endTod > startTod) endTod - startTod else (1440 - startTod) + endTod
+
+    /** Returns remaining minutes if active at `(isoDay, minuteOfDay)`, else `0`. Handles overnight windows. */
+    fun remainingMinutesAt(isoDay: Int, prevIsoDay: Int, minuteOfDay: Int): Int {
+        if (!isEnabled || startTod == endTod) return 0
+        return if (endTod > startTod) {
+            if (isoDay in daysOfWeek && minuteOfDay in startTod until endTod) {
+                endTod - minuteOfDay
+            } else 0
+        } else {
+            when {
+                isoDay in daysOfWeek && minuteOfDay >= startTod -> (1440 - minuteOfDay) + endTod
+                prevIsoDay in daysOfWeek && minuteOfDay < endTod -> endTod - minuteOfDay
+                else -> 0
+            }
+        }
+    }
+
+    /** Returns the next future start epoch ms strictly after `nowMs`, or null if disabled. */
+    fun nextStartEpochMs(nowMs: Long = System.currentTimeMillis()): Long? {
+        if (!isEnabled || startTod == endTod || daysOfWeek.isEmpty()) return null
+        val startH = startTod / 60
+        val startM = startTod % 60
+        for (offset in 0..7) {
+            val cal = java.util.Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                add(java.util.Calendar.DAY_OF_YEAR, offset)
+                set(java.util.Calendar.HOUR_OF_DAY, startH)
+                set(java.util.Calendar.MINUTE, startM)
+                set(java.util.Calendar.SECOND, 2)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis <= nowMs) continue
+            val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+            val isoDay = if (calDow == java.util.Calendar.SUNDAY) 7 else calDow - 1
+            if (isoDay in daysOfWeek) return cal.timeInMillis
+        }
+        return null
     }
 }

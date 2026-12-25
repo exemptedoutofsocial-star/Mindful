@@ -20,6 +20,7 @@ import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/config/app_constants.dart';
 import 'package:mindful/config/hero_tags.dart';
+import 'package:mindful/providers/focus/focus_mode_provider.dart';
 import 'package:mindful/providers/system/mindful_settings_provider.dart';
 import 'package:mindful/ui/common/scaffold_shell.dart';
 import 'package:mindful/ui/dialogs/confirmation_dialog.dart';
@@ -45,11 +46,72 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends ConsumerState<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen>
+    with WidgetsBindingObserver {
+  bool _checkingMandatorySchedule = false;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _showDonationDialog());
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _showDonationDialog();
+      _enforceMandatoryStudySchedule();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _enforceMandatoryStudySchedule();
+    }
+  }
+
+  Future<void> _enforceMandatoryStudySchedule() async {
+    if (_checkingMandatorySchedule || !mounted) return;
+    _checkingMandatorySchedule = true;
+    try {
+      final active = await MethodChannelService.instance
+          .getActiveMandatoryStudySchedule();
+      if (!mounted || active['isActive'] != true) return;
+      final mode = active['mode'] as String? ?? 'focus';
+      final label = active['label'] as String? ?? 'Study Block';
+      final remainingSecs = (active['remainingSeconds'] as num?)?.toInt() ?? 0;
+      if (remainingSecs < 30) return;
+
+      if (mode == 'offline') {
+        final offline =
+            await MethodChannelService.instance.getOfflineLearningStatus();
+        if (offline['isActive'] == true && mounted) {
+          await MethodChannelService.instance
+              .openBlackoutLauncher(mode: 'offline');
+        }
+        return;
+      }
+
+      // Online Focus mode: auto-start the EXACT normal Focus session (logged, emergencies & breaks intact!)
+      final focusNotifier = ref.read(focusModeProvider.notifier);
+      await focusNotifier.ready;
+      if (!mounted) return;
+      final existingSession = ref.read(focusModeProvider).activeSession.value;
+      if (existingSession != null) return;
+      final offline =
+          await MethodChannelService.instance.getOfflineLearningStatus();
+      if (offline['isActive'] == true || !mounted) return;
+
+      await focusNotifier.startNewSession(durationSecs: remainingSecs);
+      if (!mounted) return;
+      context.showSnackAlert("Mandatory study window started: $label");
+      Navigator.of(context).pushNamed(AppRoutes.activeSessionPath);
+    } finally {
+      _checkingMandatorySchedule = false;
+    }
   }
 
   void _showDonationDialog() async {

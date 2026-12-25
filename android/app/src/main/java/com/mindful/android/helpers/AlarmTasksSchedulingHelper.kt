@@ -26,6 +26,7 @@ import com.mindful.android.receivers.alarm.BedtimeRoutineReceiver.Companion.EXTR
 import com.mindful.android.receivers.alarm.MidnightResetReceiver
 import com.mindful.android.receivers.alarm.MorningPlannerReceiver
 import com.mindful.android.receivers.alarm.NotificationBatchReceiver
+import com.mindful.android.receivers.alarm.StudyScheduleReceiver
 import com.mindful.android.receivers.alarm.NotificationBatchReceiver.Companion.EXTRA_NOTIFICATION_SETTINGS_JSON
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.models.StudyConfig
@@ -44,6 +45,7 @@ object AlarmTasksSchedulingHelper {
     private const val BEDTIME_ROUTINE_ALARM_ID = 102
     private const val NOTIFICATION_BATCH_ALARM_ID = 103
     private const val MORNING_PLANNER_ALARM_ID = 104
+    private const val STUDY_SCHEDULE_ALARM_ID = 105
 
 
     /**
@@ -277,6 +279,34 @@ object AlarmTasksSchedulingHelper {
             epochTimeMs = triggerMs,
         )
         Log.d(TAG, "scheduleMorningPlannerIfEnabled: Scheduled for ${Date(triggerMs)}")
+    }
+
+    /**
+     * Schedules the next upcoming fixed mandatory Study Schedule alarm across all enabled windows.
+     */
+    fun scheduleFixedStudySchedules(context: Context) {
+        val studyConfig = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+        val now = System.currentTimeMillis()
+        val nextMs = studyConfig.studySchedules
+            .mapNotNull { it.nextStartEpochMs(now) }
+            .minOrNull()
+        if (nextMs == null) {
+            cancelExactAlarmTasks(
+                context = context,
+                receiverClass = StudyScheduleReceiver::class.java,
+                requestCode = STUDY_SCHEDULE_ALARM_ID,
+                intentActions = listOf(StudyScheduleReceiver.ACTION_TRIGGER_STUDY_SCHEDULE),
+            )
+            return
+        }
+        scheduleOrUpdateExactAlarmTask(
+            context = context,
+            receiverClass = StudyScheduleReceiver::class.java,
+            intentAction = StudyScheduleReceiver.ACTION_TRIGGER_STUDY_SCHEDULE,
+            requestCode = STUDY_SCHEDULE_ALARM_ID,
+            epochTimeMs = nextMs,
+        )
+        Log.d(TAG, "scheduleFixedStudySchedules: Next mandatory study window at ${Date(nextMs)}")
     }
 
     /**

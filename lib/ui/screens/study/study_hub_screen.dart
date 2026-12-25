@@ -427,6 +427,10 @@ class _PomodoroTab extends ConsumerWidget {
           padding: EdgeInsets.only(bottom: 10),
           child: SubjectFocusSummaryCard(compact: true),
         ).sliver,
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10),
+          child: _FixedStudySchedulesCard(),
+        ).sliver,
         ContentSectionHeader(title: "Configuration").sliver,
         DefaultListTile(
           position: ItemPosition.top,
@@ -1676,9 +1680,26 @@ class _StudyControlsTabState extends ConsumerState<_StudyControlsTab> {
         ).sliver,
         DefaultListTile(
           position: ItemPosition.mid,
-          titleText: "Block YouTube floating mini-player (PiP)",
+          titleText: "Block YouTube comment sections",
           subtitleText:
-              "Default ON: pauses and closes YouTube's minimised floating window when you exit YouTube (during Study Mode or Focus). Restricted channels are always stopped in mini-players.",
+              "Default ON: automatically closes the comments panel on videos and Shorts (even on allowed channels).",
+          switchValue: cfg.youtubeBlockComments,
+          onPressed: () async {
+            if (cfg.youtubeBlockComments &&
+                cfg.youtubeStudyEnabled &&
+                !await _canRelaxUnderInvincibleMode(context, ref)) {
+              return;
+            }
+            notifier.update(
+              cfg.copyWith(youtubeBlockComments: !cfg.youtubeBlockComments),
+            );
+          },
+        ).sliver,
+        DefaultListTile(
+          position: ItemPosition.mid,
+          titleText: "Block unapproved YouTube mini-player (PiP)",
+          subtitleText:
+              "Allowed channels can use PiP in Study Mode. Restricted channels and unverified PiP are stopped and closed.",
           switchValue: cfg.youtubeBlockPipOutsideApp,
           onPressed: () async {
             if (cfg.youtubeBlockPipOutsideApp &&
@@ -2876,6 +2897,408 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
         ).sliver,
         SizedBox(height: bottomInset + 108).sliver,
       ],
+    );
+  }
+}
+
+// ============================================================================
+// FIXED MANDATORY STUDY SCHEDULES (forces normal Online Focus or Offline Vault)
+// ============================================================================
+class _FixedStudySchedulesCard extends ConsumerWidget {
+  const _FixedStudySchedulesCard();
+
+  static const List<String> _dayShort = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+  String _fmtTod(int tod) {
+    final h = (tod ~/ 60).toString().padLeft(2, '0');
+    final m = (tod % 60).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  String _fmtDays(List<int> days) {
+    if (days.length == 7) return 'Every day';
+    if (days.length == 5 &&
+        days.every((d) => d >= 1 && d <= 5)) {
+      return 'Weekdays';
+    }
+    return days.map((d) => _dayShort[(d - 1).clamp(0, 6)]).join(' ');
+  }
+
+  Future<void> _openAddSheet(BuildContext context, WidgetRef ref) async {
+    final created = await showModalBottomSheet<StudyScheduleWindow>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _AddStudyScheduleSheet(),
+    );
+    if (created == null || !context.mounted) return;
+    final cfg = ref.read(studyConfigProvider);
+    final saved = await ref.read(studyConfigProvider.notifier).update(
+          cfg.copyWith(studySchedules: [...cfg.studySchedules, created]),
+        );
+    if (!context.mounted) return;
+    context.showSnackAlert(
+      saved
+          ? "Scheduled '${created.label}' (${_fmtTod(created.startTod)}–${_fmtTod(created.endTod)})."
+          : "Could not save study schedule.",
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cfg = ref.watch(studyConfigProvider);
+    final notifier = ref.read(studyConfigProvider.notifier);
+    final cs = Theme.of(context).colorScheme;
+    final schedules = cfg.studySchedules;
+
+    final now = DateTime.now();
+    final isoDay = now.weekday;
+    final prevIsoDay = isoDay == 1 ? 7 : isoDay - 1;
+    final minuteOfDay = now.hour * 60 + now.minute;
+
+    return RoundedContainer(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: StyledText(
+                  "Fixed Study Schedule (Mandatory)",
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(FluentIcons.add_20_filled, size: 16),
+                label: const Text("Add"),
+                onPressed: schedules.length >= 12
+                    ? null
+                    : () => _openAddSheet(context, ref),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const StyledText(
+            "Automatically starts and logs your normal Online Focus or Offline Learning session during these windows (normal breaks & emergency pause included).",
+            fontSize: 11,
+            isSubtitle: true,
+          ),
+          if (schedules.isEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHighest.withAlpha(90),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const StyledText(
+                "No fixed study windows yet. Tap Add to lock in a daily Focus or Offline study block.",
+                fontSize: 11.5,
+                isSubtitle: true,
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 10),
+            ...schedules.map((w) {
+              final isOffline = w.mode == StudyScheduleWindow.modeOffline;
+              final activeMins =
+                  w.remainingMinutesAt(isoDay, prevIsoDay, minuteOfDay);
+              final isLive = activeMins > 0;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: isLive
+                      ? cs.primaryContainer.withAlpha(130)
+                      : cs.surfaceContainerHighest.withAlpha(90),
+                  borderRadius: BorderRadius.circular(14),
+                  border: isLive
+                      ? Border.all(color: cs.primary, width: 1.2)
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isOffline
+                          ? FluentIcons.lock_closed_20_filled
+                          : FluentIcons.target_20_filled,
+                      size: 18,
+                      color: isOffline ? Colors.teal : cs.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: StyledText(
+                                  w.label,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (isLive) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cs.primary,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    "LIVE • ${activeMins}m",
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: cs.onPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          StyledText(
+                            "${_fmtTod(w.startTod)} – ${_fmtTod(w.endTod)} • ${_fmtDays(w.daysOfWeek)} • ${isOffline ? 'Offline' : 'Online Focus'}",
+                            fontSize: 11,
+                            isSubtitle: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: w.isEnabled,
+                      onChanged: (val) async {
+                        if (!val &&
+                            !await _canRelaxUnderInvincibleMode(context, ref)) {
+                          return;
+                        }
+                        final latest = ref.read(studyConfigProvider);
+                        await notifier.update(
+                          latest.copyWith(
+                            studySchedules: latest.studySchedules
+                                .map((e) => e.id == w.id
+                                    ? e.copyWith(isEnabled: val)
+                                    : e)
+                                .toList(),
+                          ),
+                        );
+                      },
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: "Remove schedule",
+                      icon: const Icon(FluentIcons.dismiss_16_regular, size: 16),
+                      onPressed: () async {
+                        if (w.isEnabled &&
+                            !await _canRelaxUnderInvincibleMode(context, ref)) {
+                          return;
+                        }
+                        final latest = ref.read(studyConfigProvider);
+                        await notifier.update(
+                          latest.copyWith(
+                            studySchedules: latest.studySchedules
+                                .where((e) => e.id != w.id)
+                                .toList(),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _AddStudyScheduleSheet extends StatefulWidget {
+  const _AddStudyScheduleSheet();
+
+  @override
+  State<_AddStudyScheduleSheet> createState() => _AddStudyScheduleSheetState();
+}
+
+class _AddStudyScheduleSheetState extends State<_AddStudyScheduleSheet> {
+  final _labelController = TextEditingController(text: 'Deep Study');
+  int _startTod = 17 * 60;
+  int _endTod = 18 * 60 + 30;
+  String _mode = StudyScheduleWindow.modeFocus;
+  final Set<int> _days = {1, 2, 3, 4, 5, 6, 7};
+
+  static const List<String> _dayLabels = [
+    'Mon',
+    'Tue',
+    'Wed',
+    'Thu',
+    'Fri',
+    'Sat',
+    'Sun',
+  ];
+
+  @override
+  void dispose() {
+    _labelController.dispose();
+    super.dispose();
+  }
+
+  String _fmtTod(int tod) {
+    final h = (tod ~/ 60).toString().padLeft(2, '0');
+    final m = (tod % 60).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  Future<void> _pick(bool isStart) async {
+    final cur = isStart ? _startTod : _endTod;
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: cur ~/ 60, minute: cur % 60),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      final tod = picked.hour * 60 + picked.minute;
+      if (isStart) {
+        _startTod = tod;
+      } else {
+        _endTod = tod;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final valid = _startTod != _endTod && _days.isNotEmpty;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, 18 + bottomInset),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const StyledText(
+            "New Fixed Study Window",
+            fontSize: 17,
+            fontWeight: FontWeight.bold,
+          ),
+          const SizedBox(height: 4),
+          const StyledText(
+            "Forces a normal Online Focus or Offline Learning session during this window.",
+            fontSize: 12,
+            isSubtitle: true,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _labelController,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: "Block name",
+              hintText: "e.g. Evening Maths, JLPT N4",
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(
+                value: StudyScheduleWindow.modeFocus,
+                icon: Icon(FluentIcons.target_20_regular, size: 16),
+                label: Text("Online Focus"),
+              ),
+              ButtonSegment(
+                value: StudyScheduleWindow.modeOffline,
+                icon: Icon(FluentIcons.lock_closed_20_regular, size: 16),
+                label: Text("Offline Vault"),
+              ),
+            ],
+            selected: {_mode},
+            onSelectionChanged: (sel) => setState(() => _mode = sel.first),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(FluentIcons.clock_20_regular, size: 16),
+                  label: Text("Start: ${_fmtTod(_startTod)}"),
+                  onPressed: () => _pick(true),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(FluentIcons.clock_20_filled, size: 16),
+                  label: Text("End: ${_fmtTod(_endTod)}"),
+                  onPressed: () => _pick(false),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: List.generate(7, (i) {
+              final day = i + 1;
+              final selected = _days.contains(day);
+              return FilterChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(_dayLabels[i], style: const TextStyle(fontSize: 11)),
+                selected: selected,
+                onSelected: (on) {
+                  setState(() {
+                    if (on) {
+                      _days.add(day);
+                    } else if (_days.length > 1) {
+                      _days.remove(day);
+                    }
+                  });
+                },
+              );
+            }),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            icon: const Icon(FluentIcons.checkmark_circle_20_filled),
+            label: const Text("Save Mandatory Schedule"),
+            onPressed: !valid
+                ? null
+                : () {
+                    final sortedDays = _days.toList()..sort();
+                    final label = _labelController.text.trim();
+                    Navigator.of(context).pop(
+                      StudyScheduleWindow(
+                        id: DateTime.now().microsecondsSinceEpoch.toString(),
+                        label: label.isEmpty ? 'Study Block' : label,
+                        startTod: _startTod,
+                        endTod: _endTod,
+                        mode: _mode,
+                        daysOfWeek: sortedDays,
+                        isEnabled: true,
+                      ),
+                    );
+                  },
+          ),
+        ],
+      ),
     );
   }
 }

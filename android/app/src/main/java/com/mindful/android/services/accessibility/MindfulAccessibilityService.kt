@@ -113,6 +113,8 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private var lastPipBlockElapsed = -2000L
     private var lastPipToastElapsed = -3000L
     private var lastYoutubeExitElapsed = -1500L
+    private var lastCommentsBlockElapsed = -2500L
+    private var lastScheduleEnforceElapsed = -8000L
     private val pipRetryRunnable = Runnable {
         if (!destroyed) handleYoutubePipIfNeeded(isRetry = true)
     }
@@ -255,7 +257,30 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
         studyContentManager = StudyContentManager(
             context = this,
             onBlocked = { reason, detail ->
-                if (reason.startsWith("YOUTUBE_STUDY")) {
+                if (reason == "YOUTUBE_COMMENTS") {
+                    val targetPkg = processingTarget.get()?.packageName
+                        ?: lastForegroundPackage.takeIf { it in studyYoutubePackages }
+                        ?: YOUTUBE_PACKAGE
+                    metadataHandler.post {
+                        if (destroyed) return@post
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastCommentsBlockElapsed < 900L) return@post
+                        lastCommentsBlockElapsed = now
+                        val root = rootInActiveWindow?.takeIf { it.packageName?.toString() == targetPkg }
+                        val clickedClose = studyContentManager.dismissYoutubeCommentsPanel(root, targetPkg)
+                        if (!clickedClose && root != null &&
+                            studyContentManager.isYoutubeCommentsPanelOpen(root, targetPkg)
+                        ) {
+                            // Single BACK safely closes an open comments bottom sheet without exiting YouTube.
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        }
+                        Toast.makeText(
+                            this@MindfulAccessibilityService,
+                            detail ?: "YouTube comments are blocked in Study Mode.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } else if (reason.startsWith("YOUTUBE_STUDY")) {
                     val targetPkg = processingTarget.get()?.packageName
                         ?: lastForegroundPackage.takeIf { it in studyYoutubePackages }
                         ?: YOUTUBE_PACKAGE
@@ -380,6 +405,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     return
                 }
                 handleYoutubePipIfNeeded()
+                enforceMandatoryStudyScheduleIfNeeded(eventPackageName)
             }
             // Only Reddit needs the original node. Other study checks use a fresh root.
             val eventSource = if (eventPackageName == REDDIT_PACKAGE) event.source else null
@@ -392,6 +418,43 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to queue accessibility event", e)
+        }
+    }
+
+    private fun enforceMandatoryStudyScheduleIfNeeded(eventPackageName: String) {
+        if (destroyed || studyConfig.studySchedules.isEmpty()) return
+        if (eventPackageName == packageName ||
+            eventPackageName == com.mindful.android.AppConstants.SYSTEM_UI_PACKAGE ||
+            eventPackageName in TAMPER_PROTECTED_PACKAGES
+        ) {
+            return
+        }
+        val activePair = studyConfig.activeStudyScheduleAt(System.currentTimeMillis()) ?: return
+        val offlineActive = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L
+        val focusActive = SharedPrefsHelper.isFocusSessionActive(this)
+        if (offlineActive || focusActive) return
+        if (com.mindful.android.utils.Utils.isServiceRunning(
+                this,
+                com.mindful.android.services.timer.EmergencyPauseService::class.java
+            )
+        ) {
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastScheduleEnforceElapsed < 6_000L) return
+        lastScheduleEnforceElapsed = now
+        val (window, _) = activePair
+        metadataHandler.post {
+            if (destroyed) return@post
+            com.mindful.android.receivers.alarm.StudyScheduleReceiver.enforceActiveWindow(
+                this@MindfulAccessibilityService,
+                launchUi = true,
+            )
+            Toast.makeText(
+                this@MindfulAccessibilityService,
+                "Mandatory study schedule active: ${window.label}",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -463,9 +526,10 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
 
     /**
      * Blocks YouTube's outside-app floating mini-player (Picture-in-Picture):
-     * - Default ON (`youtubeBlockPipOutsideApp`) whenever YouTube Study Mode, Focus, or Offline Mode is active.
-     * - ALWAYS blocks restricted-channel mini-players whenever YouTube Study Mode is enabled,
-     *   even if the general PiP blocker toggle is turned off.
+     * - ALWAYS blocks restricted-channel mini-players whenever YouTube Study Mode is enabled.
+     * - ALLOWS PiP for channels verified as `ALLOWED` in YouTube Study Mode (unless Offline
+     *   Learning is active and YouTube isn't on the offline allowlist).
+     * - Blocks unverified/unknown PiP when `youtubeBlockPipOutsideApp` is ON.
      */
     private fun handleYoutubePipIfNeeded(
         isRetry: Boolean = false,
@@ -473,20 +537,34 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     ) {
         if (destroyed) return
         val cfg = studyConfig
+        val ytPkgs = studyYoutubePackages.ifEmpty { setOf(YOUTUBE_PACKAGE) }
         val offlineActive = SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L
+        val offlineBlocksYoutube = offlineActive &&
+            ytPkgs.none { it in SharedPrefsHelper.getOfflineLearningAllowlist(this) }
+        val ytVerdict = if (cfg.youtubeStudyEnabled && ::youtubeMediaSessionMonitor.isInitialized) {
+            youtubeMediaSessionMonitor.getCurrentSessionVerdict(cfg)
+        } else {
+            null
+        }
+        val restrictedActive = forceRestricted ||
+            ytVerdict == YoutubeChannelEngine.Verdict.BLOCKED
+
+        // Explicitly allow PiP for verified allowed channels in YouTube Study Mode!
+        if (!restrictedActive &&
+            cfg.youtubeStudyEnabled &&
+            ytVerdict == YoutubeChannelEngine.Verdict.ALLOWED &&
+            !offlineBlocksYoutube
+        ) {
+            return
+        }
+
         val blockAllPip = cfg.youtubeBlockPipOutsideApp &&
             (cfg.youtubeStudyEnabled || isFocusWorkPhaseActive || offlineActive)
-        val restrictedActive = forceRestricted || (
-            cfg.youtubeStudyEnabled &&
-                ::youtubeMediaSessionMonitor.isInitialized &&
-                youtubeMediaSessionMonitor.isCurrentSessionBlocked(cfg)
-            )
         if (!blockAllPip && !restrictedActive) return
 
         val now = android.os.SystemClock.elapsedRealtime()
         if (!isRetry && now - lastPipBlockElapsed < 400L) return
 
-        val ytPkgs = studyYoutubePackages.ifEmpty { setOf(YOUTUBE_PACKAGE) }
         val pipRoot = findOutsideYoutubePipRoot(ytPkgs) ?: return
 
         lastPipBlockElapsed = now

@@ -32,6 +32,7 @@ object AppConstants {
     const val NOTIFICATION_BATCH_SCHEDULE_NOTIFICATION_ID: Int = 106
     const val OFFLINE_LEARNING_NOTIFICATION_ID: Int = 107
     const val MORNING_PLANNER_NOTIFICATION_ID: Int = 108
+    const val STUDY_SCHEDULE_NOTIFICATION_ID: Int = 109
 
     const val SETTINGS_PACKAGE: String = "com.android.settings"
     const val SYSTEM_UI_PACKAGE: String = "com.android.systemui"

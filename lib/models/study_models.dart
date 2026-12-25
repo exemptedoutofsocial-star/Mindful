@@ -54,6 +54,106 @@ class YoutubeChannelEntry {
   }
 }
 
+class StudyScheduleWindow {
+  static const String modeFocus = 'focus';
+  static const String modeOffline = 'offline';
+
+  final String id;
+  final String label;
+  final int startTod; // 0..1439
+  final int endTod;   // 0..1439 (overnight supported)
+  final String mode;  // 'focus' | 'offline'
+  final List<int> daysOfWeek; // ISO: 1=Mon .. 7=Sun
+  final bool isEnabled;
+
+  const StudyScheduleWindow({
+    required this.id,
+    this.label = 'Study Block',
+    this.startTod = 17 * 60,
+    this.endTod = 18 * 60,
+    this.mode = modeFocus,
+    this.daysOfWeek = const [1, 2, 3, 4, 5, 6, 7],
+    this.isEnabled = true,
+  });
+
+  int get durationMinutes =>
+      endTod > startTod ? endTod - startTod : (1440 - startTod) + endTod;
+
+  int remainingMinutesAt(int isoDay, int prevIsoDay, int minuteOfDay) {
+    if (!isEnabled || startTod == endTod) return 0;
+    if (endTod > startTod) {
+      if (daysOfWeek.contains(isoDay) &&
+          minuteOfDay >= startTod &&
+          minuteOfDay < endTod) {
+        return endTod - minuteOfDay;
+      }
+      return 0;
+    }
+    if (daysOfWeek.contains(isoDay) && minuteOfDay >= startTod) {
+      return (1440 - minuteOfDay) + endTod;
+    }
+    if (daysOfWeek.contains(prevIsoDay) && minuteOfDay < endTod) {
+      return endTod - minuteOfDay;
+    }
+    return 0;
+  }
+
+  StudyScheduleWindow copyWith({
+    String? id,
+    String? label,
+    int? startTod,
+    int? endTod,
+    String? mode,
+    List<int>? daysOfWeek,
+    bool? isEnabled,
+  }) =>
+      StudyScheduleWindow(
+        id: id ?? this.id,
+        label: label ?? this.label,
+        startTod: startTod ?? this.startTod,
+        endTod: endTod ?? this.endTod,
+        mode: mode ?? this.mode,
+        daysOfWeek: daysOfWeek ?? this.daysOfWeek,
+        isEnabled: isEnabled ?? this.isEnabled,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'startTod': startTod,
+        'endTod': endTod,
+        'mode': mode,
+        'daysOfWeek': daysOfWeek,
+        'isEnabled': isEnabled,
+      };
+
+  static StudyScheduleWindow? fromJson(Map<String, dynamic> map) {
+    final id = (map['id'] as String? ?? '').trim();
+    if (id.isEmpty) return null;
+    final startTod = ((map['startTod'] as num?)?.toInt() ?? 17 * 60).clamp(0, 1439).toInt();
+    final endTod = ((map['endTod'] as num?)?.toInt() ?? 18 * 60).clamp(0, 1439).toInt();
+    if (startTod == endTod) return null;
+    final mode = map['mode'] == modeOffline ? modeOffline : modeFocus;
+    final rawDays = (map['daysOfWeek'] as List?)
+            ?.map((e) => (e as num?)?.toInt() ?? -1)
+            .where((d) => d >= 1 && d <= 7)
+            .toSet()
+            .toList() ??
+        <int>[];
+    rawDays.sort();
+    final label = (map['label'] as String? ?? 'Study Block').trim();
+    return StudyScheduleWindow(
+      id: id,
+      label: label.isEmpty ? 'Study Block' : label,
+      startTod: startTod,
+      endTod: endTod,
+      mode: mode,
+      daysOfWeek: rawDays.isNotEmpty ? rawDays : const [1, 2, 3, 4, 5, 6, 7],
+      isEnabled: map['isEnabled'] as bool? ?? true,
+    );
+  }
+}
+
 class StudyConfig {
   static const String youtubeModeAllowlist = 'allowlist';
   static const String youtubeModeBlocklist = 'blocklist';
@@ -70,6 +170,7 @@ class StudyConfig {
   final bool youtubeBlockUnreadableMetadata;
   final bool youtubeBlockHomeScreen;
   final bool youtubeBlockPipOutsideApp;
+  final bool youtubeBlockComments;
 
   final bool chromeStudyAllowlistEnabled;
   final List<String> chromeAllowedSites;
@@ -112,6 +213,9 @@ class StudyConfig {
   final bool blockNotificationShadeInPomodoro;
   final bool blockNotificationShadeInOffline;
 
+  // Fixed Mandatory Study Schedules (auto-start normal Online Focus or Offline Learning)
+  final List<StudyScheduleWindow> studySchedules;
+
   final bool morningPlannerEnabled;
   final int morningPlannerTod;
   final bool morningAnkiMandatory;
@@ -143,6 +247,7 @@ class StudyConfig {
     this.youtubeBlockUnreadableMetadata = false,
     this.youtubeBlockHomeScreen = true,
     this.youtubeBlockPipOutsideApp = true,
+    this.youtubeBlockComments = true,
     this.chromeStudyAllowlistEnabled = false,
     this.chromeAllowedSites = const [],
     this.chromeBlockUnreadableUrl = true,
@@ -177,6 +282,7 @@ class StudyConfig {
     this.blockNotificationShadeInFocus = false,
     this.blockNotificationShadeInPomodoro = false,
     this.blockNotificationShadeInOffline = false,
+    this.studySchedules = const [],
     this.morningPlannerEnabled = false,
     this.morningPlannerTod = 7 * 60,
     this.morningAnkiMandatory = false,
@@ -199,6 +305,7 @@ class StudyConfig {
     bool? youtubeBlockUnreadableMetadata,
     bool? youtubeBlockHomeScreen,
     bool? youtubeBlockPipOutsideApp,
+    bool? youtubeBlockComments,
     bool? chromeStudyAllowlistEnabled,
     List<String>? chromeAllowedSites,
     bool? chromeBlockUnreadableUrl,
@@ -233,6 +340,7 @@ class StudyConfig {
     bool? blockNotificationShadeInFocus,
     bool? blockNotificationShadeInPomodoro,
     bool? blockNotificationShadeInOffline,
+    List<StudyScheduleWindow>? studySchedules,
     bool? morningPlannerEnabled,
     int? morningPlannerTod,
     bool? morningAnkiMandatory,
@@ -264,6 +372,8 @@ class StudyConfig {
             youtubeBlockHomeScreen ?? this.youtubeBlockHomeScreen,
         youtubeBlockPipOutsideApp:
             youtubeBlockPipOutsideApp ?? this.youtubeBlockPipOutsideApp,
+        youtubeBlockComments:
+            youtubeBlockComments ?? this.youtubeBlockComments,
         chromeStudyAllowlistEnabled:
             chromeStudyAllowlistEnabled ?? this.chromeStudyAllowlistEnabled,
         chromeAllowedSites: chromeAllowedSites ?? this.chromeAllowedSites,
@@ -318,6 +428,7 @@ class StudyConfig {
             this.blockNotificationShadeInPomodoro,
         blockNotificationShadeInOffline: blockNotificationShadeInOffline ??
             this.blockNotificationShadeInOffline,
+        studySchedules: studySchedules ?? this.studySchedules,
         morningPlannerEnabled:
             morningPlannerEnabled ?? this.morningPlannerEnabled,
         morningPlannerTod: morningPlannerTod ?? this.morningPlannerTod,
@@ -343,6 +454,7 @@ class StudyConfig {
         'youtubeBlockUnreadableMetadata': youtubeBlockUnreadableMetadata,
         'youtubeBlockHomeScreen': youtubeBlockHomeScreen,
         'youtubeBlockPipOutsideApp': youtubeBlockPipOutsideApp,
+        'youtubeBlockComments': youtubeBlockComments,
         'chromeStudyAllowlistEnabled': chromeStudyAllowlistEnabled,
         'chromeAllowedSites': chromeAllowedSites,
         'chromeBlockUnreadableUrl': chromeBlockUnreadableUrl,
@@ -377,6 +489,7 @@ class StudyConfig {
         'blockNotificationShadeInFocus': blockNotificationShadeInFocus,
         'blockNotificationShadeInPomodoro': blockNotificationShadeInPomodoro,
         'blockNotificationShadeInOffline': blockNotificationShadeInOffline,
+        'studySchedules': studySchedules.map((e) => e.toJson()).toList(),
         'morningPlannerEnabled': morningPlannerEnabled,
         'morningPlannerTod': morningPlannerTod,
         'morningAnkiMandatory': morningAnkiMandatory,
@@ -401,6 +514,18 @@ class StudyConfig {
             savedChannels.add(
               YoutubeChannelEntry.fromJson(Map<String, dynamic>.from(item)),
             );
+          }
+        }
+      }
+      final schedulesRaw = map['studySchedules'];
+      final schedules = <StudyScheduleWindow>[];
+      if (schedulesRaw is List) {
+        for (final item in schedulesRaw.take(12)) {
+          if (item is Map) {
+            final parsed = StudyScheduleWindow.fromJson(
+              Map<String, dynamic>.from(item),
+            );
+            if (parsed != null) schedules.add(parsed);
           }
         }
       }
@@ -429,6 +554,7 @@ class StudyConfig {
         youtubeBlockHomeScreen: map['youtubeBlockHomeScreen'] as bool? ?? true,
         youtubeBlockPipOutsideApp:
             map['youtubeBlockPipOutsideApp'] as bool? ?? true,
+        youtubeBlockComments: map['youtubeBlockComments'] as bool? ?? true,
         chromeStudyAllowlistEnabled:
             map['chromeStudyAllowlistEnabled'] as bool? ?? false,
         chromeAllowedSites:
@@ -487,6 +613,7 @@ class StudyConfig {
             map['blockNotificationShadeInPomodoro'] as bool? ?? false,
         blockNotificationShadeInOffline:
             map['blockNotificationShadeInOffline'] as bool? ?? false,
+        studySchedules: schedules,
         morningPlannerEnabled: map['morningPlannerEnabled'] as bool? ?? false,
         morningPlannerTod: (map['morningPlannerTod'] as int? ?? 7 * 60).clamp(0, 1439).toInt(),
         morningAnkiMandatory: map['morningAnkiMandatory'] as bool? ?? false,

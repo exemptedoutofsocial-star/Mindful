@@ -237,6 +237,10 @@
             android:name=".receivers.alarm.MorningPlannerReceiver"
             android:exported="false" />
         <receiver
+            android:name=".receivers.alarm.StudyScheduleReceiver"
+            android:enabled="true"
+            android:exported="false" />
+        <receiver
             android:name=".receivers.alarm.OfflineLearningExpiryReceiver"
             android:enabled="true"
             android:exported="false" />

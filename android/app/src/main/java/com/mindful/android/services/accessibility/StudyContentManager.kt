@@ -277,6 +277,95 @@ class StudyContentManager(
     }
 
     /**
+     * Detects whether a YouTube comments sheet/panel is **open** on either Watch or Shorts.
+     * Carefully avoids matching the collapsed "Comments" teaser row or the Search screen.
+     */
+    fun isYoutubeCommentsPanelOpen(node: AccessibilityNodeInfo, packageName: String): Boolean {
+        if (isYoutubeSearchSurface(node, packageName)) return false
+        val openCommentIds = listOf(
+            "comment_composer_box",
+            "comment_thread_container",
+            "comments_list",
+            "comments_engagement_panel",
+            "reel_comments_container",
+            "comment_box",
+        )
+        if (openCommentIds.any { hasVisibleViewId(node, packageName, it) }) return true
+
+        val hasCommentsHeader = runCatching {
+            node.findAccessibilityNodeInfosByText("Comments").any {
+                it.isVisibleToUser && it.text?.toString()?.trim().equals("Comments", ignoreCase = true)
+            }
+        }.getOrDefault(false)
+        if (!hasCommentsHeader) return false
+
+        val openSheetCues = listOf(
+            "Add a comment",
+            "No comments yet",
+            "Comments are turned off",
+            "Sort comments",
+            "Top comments",
+            "Newest first",
+            "Close comments",
+            "Close panel",
+        )
+        return openSheetCues.any { cue ->
+            runCatching {
+                node.findAccessibilityNodeInfosByText(cue).any { it.isVisibleToUser }
+            }.getOrDefault(false)
+        }
+    }
+
+    /** Clicks the Close/Dismiss control on an open YouTube comments sheet without closing the video. */
+    fun dismissYoutubeCommentsPanel(node: AccessibilityNodeInfo?, packageName: String): Boolean {
+        val root = node ?: return false
+        return runCatching {
+            val closeIds = listOf(
+                "engagement_panel_close_button",
+                "modern_close_button",
+                "visibility_button",
+                "close_button",
+            )
+            for (id in closeIds) {
+                val btn = root.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
+                    .firstOrNull { it.isVisibleToUser && it.isClickable }
+                if (btn != null && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return@runCatching true
+                }
+            }
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 160) {
+                val cur = queue.removeFirst()
+                visited++
+                if (!cur.isVisibleToUser) continue
+                val desc = cur.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val isClose = desc == "close" ||
+                    desc == "close comments" ||
+                    desc == "close panel" ||
+                    desc == "dismiss"
+                if (isClose) {
+                    if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return@runCatching true
+                    }
+                    val parent = cur.parent
+                    if (parent != null && parent.isClickable &&
+                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ) {
+                        return@runCatching true
+                    }
+                }
+                val count = cur.childCount.coerceAtMost(18)
+                for (i in 0 until count) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    /**
      * Navigates inside YouTube straight to Search without pressing BACK out of the app.
      * Returns `true` if a Search button click or Search intent succeeded.
      */
@@ -545,6 +634,16 @@ class StudyContentManager(
         val isWatchScreen =
             hasVisibleViewId(node, packageName, "watch_player") ||
                 hasVisibleViewId(node, packageName, "player_view")
+
+        // Block YouTube comment sections on both Watch videos and Shorts (even on allowed channels!)
+        if (studyConfig.youtubeBlockComments && isYoutubeCommentsPanelOpen(node, packageName)) {
+            onBlocked(
+                "YOUTUBE_COMMENTS",
+                "YouTube comments are blocked in Study Mode."
+            )
+            return
+        }
+
         if (!isWatchScreen && !isShortsScreen) {
             resetYoutubeMetadataRetries()
             // Inbuilt YouTube Home Screen Blocker: redirect Home feed straight to Search

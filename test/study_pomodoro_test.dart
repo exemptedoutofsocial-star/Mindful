@@ -374,4 +374,49 @@ void main() {
     );
     expect(pipOff.youtubeBlockPipOutsideApp, isFalse);
   });
+
+  test('youtubeBlockComments default ON and StudyScheduleWindow same-day/overnight round-trip', () {
+    const defaults = StudyConfig();
+    expect(defaults.youtubeBlockComments, isTrue);
+    expect(defaults.studySchedules, isEmpty);
+
+    const evening = StudyScheduleWindow(
+      id: 'w1',
+      label: 'Maths Block',
+      startTod: 17 * 60,
+      endTod: 18 * 60 + 30,
+      mode: StudyScheduleWindow.modeFocus,
+      daysOfWeek: [1, 2, 3, 4, 5],
+      isEnabled: true,
+    );
+    expect(evening.durationMinutes, 90);
+    expect(evening.remainingMinutesAt(1, 7, 17 * 60 + 15), 75);
+    expect(evening.remainingMinutesAt(6, 5, 17 * 60 + 15), 0); // Sat off
+    expect(evening.remainingMinutesAt(1, 7, 18 * 60 + 30), 0); // exact end
+
+    const overnight = StudyScheduleWindow(
+      id: 'w2',
+      label: 'Night Revision',
+      startTod: 23 * 60,
+      endTod: 1 * 60,
+      mode: StudyScheduleWindow.modeOffline,
+      daysOfWeek: [1],
+      isEnabled: true,
+    );
+    expect(overnight.durationMinutes, 120);
+    expect(overnight.remainingMinutesAt(1, 7, 23 * 60 + 30), 90);
+    expect(overnight.remainingMinutesAt(2, 1, 30), 30); // Tue 00:30 from Mon
+    expect(overnight.remainingMinutesAt(3, 2, 30), 0);
+
+    final cfg = defaults.copyWith(
+      youtubeBlockComments: false,
+      studySchedules: const [evening, overnight],
+    );
+    final decoded = StudyConfig.fromJsonString(jsonEncode(cfg.toJson()));
+    expect(decoded.youtubeBlockComments, isFalse);
+    expect(decoded.studySchedules.length, 2);
+    expect(decoded.studySchedules.first.label, 'Maths Block');
+    expect(decoded.studySchedules.last.mode, StudyScheduleWindow.modeOffline);
+    expect(decoded.studySchedules.last.daysOfWeek, [1]);
+  });
 }

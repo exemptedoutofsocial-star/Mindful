@@ -156,6 +156,9 @@ class YoutubeMediaSessionMonitor(
                     sessions.remove(token)?.let { attached ->
                         runCatching { attached.controller.unregisterCallback(attached.callback) }
                     }
+                    if (sessions.isEmpty()) {
+                        lastActiveIdentity = null
+                    }
                 }
             }
             sessions[token] = AttachedSession(controller, cb)
@@ -319,10 +322,13 @@ class YoutubeMediaSessionMonitor(
         }
     }
 
-    fun isCurrentSessionBlocked(studyConfig: StudyConfig): Boolean {
-        val id = lastActiveIdentity ?: return false
-        return YoutubeChannelEngine.evaluateChannel(id, studyConfig) == YoutubeChannelEngine.Verdict.BLOCKED
+    fun getCurrentSessionVerdict(studyConfig: StudyConfig): YoutubeChannelEngine.Verdict? {
+        val id = lastActiveIdentity ?: return null
+        return YoutubeChannelEngine.evaluateChannel(id, studyConfig)
     }
+
+    fun isCurrentSessionBlocked(studyConfig: StudyConfig): Boolean =
+        getCurrentSessionVerdict(studyConfig) == YoutubeChannelEngine.Verdict.BLOCKED
 
     /** Stops and pauses any active YouTube MediaSession (closes mini-player audio cleanly). */
     fun stopActiveYoutubePlayback(targetPackages: Set<String> = youtubePackages) {

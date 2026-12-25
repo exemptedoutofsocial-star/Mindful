@@ -15,6 +15,7 @@ import com.mindful.android.generics.ServiceBinder
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.cancelBedtimeRoutineTasks
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.cancelNotificationBatchTask
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleBedtimeRoutineTasks
+import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleFixedStudySchedules
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper.scheduleNotificationBatchTask
 import com.mindful.android.helpers.device.AnkiHelper
@@ -305,8 +306,13 @@ class FgMethodCallHandler(
                 val successful = call.arguments<Boolean>() ?: false
                 val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
                 val effective = pomodoro?.reconcile(System.currentTimeMillis())
-                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
-                    effective?.isRunning == true
+                val studyCfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                val activeMandatory = studyCfg.activeStudyScheduleAt(System.currentTimeMillis())
+                val mandatoryFocusBlockingGiveUp = !successful &&
+                    activeMandatory?.first?.mode == com.mindful.android.models.StudyScheduleWindow.MODE_FOCUS
+                if (mandatoryFocusBlockingGiveUp ||
+                    (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
+                        effective?.isRunning == true)
                 ) {
                     result.success(false)
                     return
@@ -604,6 +610,7 @@ class FgMethodCallHandler(
                     NotificationHelper.toggleDnd(context, DndWakeLock.OFFLINE_LEARNING, cfg.offlineLearningAutoDnd)
                 }
                 scheduleMorningPlannerIfEnabled(context)
+                scheduleFixedStudySchedules(context)
                 if (cfg.scheduledChatEnabled || cfg.hourlyChatLimitEnabled || cfg.morningAnkiMandatory) {
                     trackerServiceConn.startAndBind()
                 } else {
@@ -699,7 +706,11 @@ class FgMethodCallHandler(
             }
 
             "stopOfflineLearningLockout" -> {
-                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
+                val studyCfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                val activeMandatory = studyCfg.activeStudyScheduleAt(System.currentTimeMillis())
+                val mandatoryOffline = activeMandatory?.first?.mode ==
+                    com.mindful.android.models.StudyScheduleWindow.MODE_OFFLINE
+                if (mandatoryOffline || SharedPrefsHelper.isInvincibleModeRestrictingNow(context)) {
                     result.success(false)
                     return
                 }
@@ -908,6 +919,26 @@ class FgMethodCallHandler(
                 result.success(
                     com.mindful.android.services.accessibility.YoutubeChannelEngine.getStatusMap(cfg)
                 )
+            }
+
+            "getActiveMandatoryStudySchedule" -> {
+                val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                val active = cfg.activeStudyScheduleAt(System.currentTimeMillis())
+                if (active == null) {
+                    result.success(mapOf("isActive" to false))
+                } else {
+                    val (window, remainingMins) = active
+                    result.success(
+                        mapOf(
+                            "isActive" to true,
+                            "id" to window.id,
+                            "label" to window.label,
+                            "mode" to window.mode,
+                            "endTod" to window.endTod,
+                            "remainingSeconds" to (remainingMins * 60),
+                        )
+                    )
+                }
             }
 
             else -> result.notImplemented()
