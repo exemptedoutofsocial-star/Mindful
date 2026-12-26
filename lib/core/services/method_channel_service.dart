@@ -608,4 +608,67 @@ class MethodChannelService {
       await _methodChannel
           .invokeMapMethod<String, dynamic>('getActiveMandatoryStudySchedule') ??
       const {'isActive': false};
+
+  // ==================== GOOGLE CALENDAR SYNC ====================
+
+  Future<Map<String, dynamic>> getCalendarStatus() async =>
+      await _methodChannel.invokeMapMethod<String, dynamic>('getCalendarStatus') ??
+      const {'hasPermission': false, 'hasCalendar': false};
+
+  Future<bool> requestCalendarPermission() async =>
+      await _methodChannel.invokeMethod<bool>('requestCalendarPermission') ?? false;
+
+  Future<int?> upsertCalendarEvent({
+    int? eventId,
+    required String title,
+    required int startMs,
+    int durationMinutes = 30,
+  }) async {
+    final res = await _methodChannel.invokeMethod<dynamic>(
+      'upsertCalendarEvent',
+      {
+        if (eventId != null && eventId > 0) 'eventId': eventId,
+        'title': title,
+        'startMs': startMs,
+        'durationMinutes': durationMinutes,
+      },
+    );
+    if (res is num) return res.toInt();
+    return null;
+  }
+
+  Future<bool> deleteCalendarEvent(int eventId) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'deleteCalendarEvent',
+        {'eventId': eventId},
+      ) ??
+      false;
+
+  Future<List<Map<String, dynamic>>> getUpcomingCalendarEvents({
+    int daysAhead = 7,
+  }) async {
+    final raw = await _methodChannel.invokeListMethod<dynamic>(
+      'getUpcomingCalendarEvents',
+      {'daysAhead': daysAhead},
+    );
+    if (raw == null) return const [];
+    return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<bool> openInGoogleCalendar({
+    int? eventId,
+    required String title,
+    int startMs = 0,
+    int durationMinutes = 30,
+  }) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'openInGoogleCalendar',
+        {
+          if (eventId != null && eventId > 0) 'eventId': eventId,
+          'title': title,
+          'startMs': startMs,
+          'durationMinutes': durationMinutes,
+        },
+      ) ??
+      false;
 }

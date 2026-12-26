@@ -54,19 +54,22 @@ class BrowserManager(
         val offlineActive = com.mindful.android.helpers.storage.SharedPrefsHelper
             .getOfflineLearningRemainingMs(context) > 0L
         val mandatoryActive = studyConfig.activeStudyScheduleAt(System.currentTimeMillis()) != null
-        val shouldBlockIncognito = isIncognito && (
-            isFocusWorkActive ||
-                offlineActive ||
-                mandatoryActive ||
-                studyConfig.chromeStudyAllowlistEnabled
-            )
-        if (shouldBlockIncognito) {
+        val protectionActive = isFocusWorkActive ||
+            offlineActive ||
+            mandatoryActive ||
+            studyConfig.chromeStudyAllowlistEnabled ||
+            wellbeing.blockNsfwSites ||
+            wellbeing.blockedWebsites.isNotEmpty() ||
+            wellbeing.nsfwWebsites.isNotEmpty() ||
+            com.mindful.android.helpers.storage.SharedPrefsHelper.isInvincibleModeOn(context) ||
+            com.mindful.android.helpers.device.PermissionsHelper.getAndAskAdminPermission(context, false)
+        if (isIncognito && protectionActive) {
             val redirectTarget = resolveSafeRedirectUrl(studyConfig)
             redirectToNormalTab(
                 url = redirectTarget,
                 browserPackage = packageName,
                 openFreshNormalTab = true,
-                toastMessage = "Incognito blocked — opened a normal tab.",
+                toastMessage = "Incognito blocked — switched to a normal tab.",
             )
             return
         }
@@ -230,9 +233,12 @@ class BrowserManager(
 
     private fun isIncognitoWindow(node: AccessibilityNodeInfo, packageName: String): Boolean {
         return runCatching {
-            // 1. Window title explicitly marked Incognito
+            // 1. Window title explicitly marked Incognito (or Private / InPrivate)
             val winTitle = node.window?.title?.toString()?.lowercase().orEmpty()
-            if (winTitle.contains("incognito") && !winTitle.contains("new incognito")) {
+            if ((winTitle.contains("incognito") && !winTitle.contains("new incognito")) ||
+                winTitle.contains("inprivate") ||
+                winTitle.contains("private browsing")
+            ) {
                 return@runCatching true
             }
 
@@ -244,6 +250,8 @@ class BrowserManager(
                 "incognito_ntp_container",
                 "incognito_ntp_scrollview",
                 "incognito_interstitial",
+                "incognito_status_icon",
+                "inprivate_badge",
             )
             if (incognitoOnlyIds.any { id ->
                     node.findAccessibilityNodeInfosByViewId("$packageName:id/$id")
@@ -253,21 +261,55 @@ class BrowserManager(
                 return@runCatching true
             }
 
-            // 3. Chrome's location-bar incognito icon (ignore tab-switcher / menu icons!)
-            val inLocationBar = node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_icon")
+            // 3. Visible Chrome incognito_icon (on tablets it may live under toolbar/container, not just location_bar!)
+            // Exclude popup menu items and "New Incognito tab" / "Switch to Incognito" controls.
+            val iconHit = node.findAccessibilityNodeInfosByViewId("$packageName:id/incognito_icon")
                 .any { icon ->
-                    icon.isVisibleToUser &&
-                        icon.parent?.viewIdResourceName?.contains("location_bar", ignoreCase = true) == true
+                    if (!icon.isVisibleToUser) return@any false
+                    val desc = icon.contentDescription?.toString()?.lowercase().orEmpty()
+                    val parentDesc = icon.parent?.contentDescription?.toString()?.lowercase().orEmpty()
+                    val isMenuOrSwitch = desc.contains("new incognito") ||
+                        desc.contains("switch to incognito") ||
+                        desc.contains("open incognito") ||
+                        parentDesc.contains("new incognito") ||
+                        parentDesc.contains("switch to incognito") ||
+                        parentDesc.contains("open incognito")
+                    !isMenuOrSwitch
                 }
-            if (inLocationBar) return@runCatching true
+            if (iconHit) return@runCatching true
 
-            // 4. Visible Incognito NTP / banner phrases (never match "Incognito tab" menu label!)
+            // 4. Active webpage in Chrome Incognito (NTP banner is gone on real pages!):
+            // check location_bar_status_icon / tab_switcher_button contentDescriptions.
+            val statusIds = listOf(
+                "location_bar_status_icon",
+                "location_bar_status_icon_view",
+                "security_icon",
+                "tab_switcher_button",
+            )
+            val statusHit = statusIds.any { id ->
+                node.findAccessibilityNodeInfosByViewId("$packageName:id/$id").any { v ->
+                    if (!v.isVisibleToUser) return@any false
+                    val d = v.contentDescription?.toString()?.lowercase().orEmpty()
+                    d.contains("browsing in incognito") ||
+                        d.contains("incognito mode") ||
+                        d.contains("inprivate") ||
+                        (d.contains("incognito") && !d.contains("new incognito") && !d.contains("switch to incognito"))
+                }
+            }
+            if (statusHit) return@runCatching true
+
+            // 5. Visible Incognito NTP / banner phrases (never match "Incognito tab" menu label!)
             val phrases = listOf(
                 "You’ve gone Incognito",
                 "You've gone incognito",
                 "Others who use this device won’t see your activity",
                 "Others who use this device won't see your activity",
                 "You are browsing in Incognito",
+                "Chrome won’t save",
+                "Chrome won't save",
+                "You’re browsing privately",
+                "You're browsing privately",
+                "You're in InPrivate",
             )
             phrases.any { phrase ->
                 node.findAccessibilityNodeInfosByText(phrase).any { it.isVisibleToUser }
@@ -294,12 +336,18 @@ class BrowserManager(
 
         ThreadUtils.runOnMainThread {
             val intent = Intent(Intent.ACTION_VIEW, Utils.validateHttpsProtocol(url).toUri()).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
                 setPackage(browserPackage)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(
+                    if (openFreshNormalTab) {
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    } else {
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                )
                 if (!openFreshNormalTab) {
                     putExtra(Browser.EXTRA_APPLICATION_ID, browserPackage)
                 }
-                // Explicitly ask Chrome to open a new normal tab (never exits Chrome!)
                 putExtra("create_new_tab", openFreshNormalTab)
             }
             if (intent.resolveActivity(context.packageManager) != null) {

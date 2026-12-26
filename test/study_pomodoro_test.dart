@@ -433,4 +433,36 @@ void main() {
     expect(fitShort.totalRounds, 1);
     expect(fitShort.plannedDurationSeconds, 15 * 60);
   });
+
+  test('DailyTodoItem calendar due time and link fields stay backward compatible', () {
+    final oldList = DailyTodoItem.listFromJsonString(
+      '[{"id":"legacy","title":"Revise Kanji","isDone":false,"createdAtMs":1000}]',
+    );
+    expect(oldList.length, 1);
+    expect(oldList.first.dueEpochMs, isNull);
+    expect(oldList.first.durationMinutes, 30);
+    expect(oldList.first.calendarEventId, isNull);
+    expect(oldList.first.fromCalendar, isFalse);
+    expect(oldList.first.formattedDueTime, isNull);
+
+    final due = DateTime(2026, 12, 26, 17, 30).millisecondsSinceEpoch;
+    final linked = DailyTodoItem(
+      id: 'cal_42',
+      title: 'Maths Revision',
+      createdAtMs: 2000,
+      dueEpochMs: due,
+      durationMinutes: 60,
+      calendarEventId: 42,
+      fromCalendar: true,
+    );
+    final roundTrip = DailyTodoItem.listFromJsonString(
+      jsonEncode([linked.toJson()]),
+    ).single;
+    expect(roundTrip.dueEpochMs, due);
+    expect(roundTrip.durationMinutes, 60);
+    expect(roundTrip.calendarEventId, 42);
+    expect(roundTrip.fromCalendar, isTrue);
+    expect(roundTrip.formattedDueTime, isNotNull);
+    expect(roundTrip.formattedDueTime, contains('17:30'));
+  });
 }

@@ -29,6 +29,11 @@ class DeviceAdminReceiver : DeviceAdminReceiver() {
         super.onEnabled(context, intent)
     }
 
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
+        refreshWellbeingSettings(context)
+        return "Mindful tamper protection is active. Disabling Device Admin will weaken your focus locks."
+    }
+
     override fun onDisabled(context: Context, intent: Intent) {
         Toast.makeText(context, "Tamper protection disabled", Toast.LENGTH_LONG).show()
         refreshWellbeingSettings(context)

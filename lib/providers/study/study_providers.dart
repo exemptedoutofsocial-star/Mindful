@@ -481,9 +481,26 @@ class DailyTodosNotifier extends StateNotifier<List<DailyTodoItem>> {
     return operation;
   }
 
-  Future<bool> addTask(String title) async {
+  Future<bool> addTask(
+    String title, {
+    int? dueEpochMs,
+    int durationMinutes = 30,
+    bool syncToCalendar = true,
+  }) async {
     final trimmed = title.trim();
     if (trimmed.isEmpty) return false;
+    final safeDuration = durationMinutes.clamp(5, 720).toInt();
+    int? eventId;
+    if (dueEpochMs != null && dueEpochMs > 0 && syncToCalendar) {
+      final status = await MethodChannelService.instance.getCalendarStatus();
+      if (status['hasPermission'] == true && status['hasCalendar'] == true) {
+        eventId = await MethodChannelService.instance.upsertCalendarEvent(
+          title: trimmed,
+          startMs: dueEpochMs,
+          durationMinutes: safeDuration,
+        );
+      }
+    }
     return _mutate((tasks) {
       final now = DateTime.now();
       var id = now.microsecondsSinceEpoch.toString();
@@ -495,10 +512,107 @@ class DailyTodosNotifier extends StateNotifier<List<DailyTodoItem>> {
           id: id,
           title: trimmed,
           createdAtMs: now.millisecondsSinceEpoch,
+          dueEpochMs: dueEpochMs,
+          durationMinutes: safeDuration,
+          calendarEventId: eventId,
         ),
         ...tasks,
       ];
     });
+  }
+
+  Future<bool> scheduleTask(
+    String id, {
+    required int dueEpochMs,
+    int durationMinutes = 30,
+    bool syncToCalendar = true,
+  }) async {
+    await _ready;
+    if (!mounted) return false;
+    final idx = state.indexWhere((t) => t.id == id);
+    if (idx == -1) return false;
+    final current = state[idx];
+    final safeDuration = durationMinutes.clamp(5, 720).toInt();
+    int? eventId = current.calendarEventId;
+    if (syncToCalendar && dueEpochMs > 0) {
+      final status = await MethodChannelService.instance.getCalendarStatus();
+      if (status['hasPermission'] == true && status['hasCalendar'] == true) {
+        eventId = await MethodChannelService.instance.upsertCalendarEvent(
+              eventId: eventId,
+              title: current.title,
+              startMs: dueEpochMs,
+              durationMinutes: safeDuration,
+            ) ??
+            eventId;
+      }
+    }
+    return _mutate(
+      (tasks) => tasks
+          .map((t) => t.id == id
+              ? t.copyWith(
+                  dueEpochMs: dueEpochMs,
+                  durationMinutes: safeDuration,
+                  calendarEventId: eventId,
+                )
+              : t)
+          .toList(),
+    );
+  }
+
+  /// Imports/updates upcoming events (next 7 days) from the device's synced Google Calendar.
+  Future<int> syncFromGoogleCalendar({int daysAhead = 7}) async {
+    await _ready;
+    if (!mounted) return 0;
+    final status = await MethodChannelService.instance.getCalendarStatus();
+    if (status['hasPermission'] != true) return -1;
+    final events = await MethodChannelService.instance
+        .getUpcomingCalendarEvents(daysAhead: daysAhead);
+    if (!mounted || events.isEmpty) return 0;
+
+    int importedOrUpdated = 0;
+    final saved = await _mutate((tasks) {
+      final next = List<DailyTodoItem>.from(tasks);
+      for (final e in events) {
+        final eventId = (e['eventId'] as num?)?.toInt();
+        final title = (e['title'] as String? ?? '').trim();
+        final startMs = (e['startMs'] as num?)?.toInt() ?? 0;
+        final durMins =
+            ((e['durationMinutes'] as num?)?.toInt() ?? 30).clamp(5, 720).toInt();
+        if (eventId == null || eventId <= 0 || title.isEmpty || startMs <= 0) {
+          continue;
+        }
+        final existingIdx =
+            next.indexWhere((t) => t.calendarEventId == eventId);
+        if (existingIdx != -1) {
+          final existing = next[existingIdx];
+          if (existing.title != title ||
+              existing.dueEpochMs != startMs ||
+              existing.durationMinutes != durMins) {
+            next[existingIdx] = existing.copyWith(
+              title: title,
+              dueEpochMs: startMs,
+              durationMinutes: durMins,
+            );
+            importedOrUpdated++;
+          }
+        } else {
+          next.add(
+            DailyTodoItem(
+              id: 'cal_$eventId',
+              title: title,
+              createdAtMs: DateTime.now().millisecondsSinceEpoch,
+              dueEpochMs: startMs,
+              durationMinutes: durMins,
+              calendarEventId: eventId,
+              fromCalendar: true,
+            ),
+          );
+          importedOrUpdated++;
+        }
+      }
+      return next;
+    });
+    return saved ? importedOrUpdated : 0;
   }
 
   Future<bool> toggleTask(String id) async {
@@ -530,6 +644,18 @@ class DailyTodosNotifier extends StateNotifier<List<DailyTodoItem>> {
     return saved;
   }
 
-  Future<bool> deleteTask(String id) =>
-      _mutate((tasks) => tasks.where((t) => t.id != id).toList());
+  Future<bool> deleteTask(String id) async {
+    await _ready;
+    final target = state.where((t) => t.id == id).firstOrNull;
+    final deleted = await _mutate((tasks) => tasks.where((t) => t.id != id).toList());
+    if (deleted &&
+        target != null &&
+        !target.fromCalendar &&
+        target.calendarEventId != null &&
+        target.calendarEventId! > 0) {
+      await MethodChannelService.instance
+          .deleteCalendarEvent(target.calendarEventId!);
+    }
+    return deleted;
+  }
 }

@@ -27,6 +27,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
     <uses-permission android:name="android.permission.INTERNET" /> <!-- The app does not need
     INTERNET permission but it is declared only to create local vpn socket -->
@@ -35,6 +37,7 @@
         <package android:name="com.ichi2.anki" />
         <package android:name="com.instagram.android" />
         <package android:name="com.instagram.basel" />
+        <package android:name="com.google.android.calendar" />
     </queries>
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"

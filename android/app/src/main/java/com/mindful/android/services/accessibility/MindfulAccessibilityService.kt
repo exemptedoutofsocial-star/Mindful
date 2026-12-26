@@ -385,10 +385,21 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
             if (destroyed || executorService.isShutdown) return
             val eventPackageName = event.packageName?.toString() ?: return
             if (event.eventType == TYPE_WINDOW_CONTENT_CHANGED || event.eventType == TYPE_VIEW_FOCUSED) {
+                val browserRelevant = eventPackageName in browserPackages && (
+                    (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive) ||
+                        wellbeing.blockNsfwSites ||
+                        wellbeing.blockedWebsites.isNotEmpty() ||
+                        wellbeing.nsfwWebsites.isNotEmpty() ||
+                        isFocusWorkPhaseActive ||
+                        SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L ||
+                        SharedPrefsHelper.isInvincibleModeOn(this) ||
+                        PermissionsHelper.getAndAskAdminPermission(this, false)
+                    )
                 val relevant = eventPackageName in TAMPER_PROTECTED_PACKAGES ||
+                    eventPackageName in com.mindful.android.AppConstants.UNINSTALL_HOST_PACKAGES ||
                     (studyConfig.youtubeStudyEnabled && eventPackageName in studyYoutubePackages) ||
                     (studyConfig.instagramDirectOnlyEnabled && eventPackageName in studyInstagramPackages) ||
-                    (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive && eventPackageName in browserPackages)
+                    browserRelevant
                 if (!relevant) return
                 // Coalesce noisy scroll/content events to 300ms to cut Helio G99 CPU usage significantly
                 if (pendingContentPackage == null) metadataHandler.postDelayed(contentCheck, 300L)
@@ -735,41 +746,49 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     if (checkMultiWindow && blockMindfulSelfMultiWindow()) {
                         return@submit
                     }
-                    if (root == null || activePkg != eventPackageName) return@submit
-                    val node = if (eventPackageName == REDDIT_PACKAGE) eventSource ?: root else root
-                    processingTarget.set(EventTarget(eventPackageName, root.windowId))
-                    if (eventPackageName !in studyYoutubePackages) studyContentManager.resetYoutubeMetadataRetries()
-                    if (eventPackageName !in studyInstagramPackages) studyContentManager.resetInstagramMetadataRetries()
+                    val isTamperOrUninstallPkg = eventPackageName in TAMPER_PROTECTED_PACKAGES ||
+                        eventPackageName in com.mindful.android.AppConstants.UNINSTALL_HOST_PACKAGES
+                    if (root == null) return@submit
+                    // On Xiaomi HyperOS, uninstall / admin dialogs can momentarily fire while root still reflects the host window.
+                    if (activePkg != eventPackageName && !isTamperOrUninstallPkg) return@submit
+                    val targetPkgForCheck = activePkg ?: eventPackageName
+                    val node = if (targetPkgForCheck == REDDIT_PACKAGE) eventSource ?: root else root
+                    processingTarget.set(EventTarget(targetPkgForCheck, root.windowId))
+                    if (targetPkgForCheck !in studyYoutubePackages) studyContentManager.resetYoutubeMetadataRetries()
+                    if (targetPkgForCheck !in studyInstagramPackages) studyContentManager.resetInstagramMetadataRetries()
 
                     // Broadcast event
-                    trackingManager.onNewEvent(eventPackageName)
+                    trackingManager.onNewEvent(targetPkgForCheck)
 
                     // Dismiss Power Off / Restart menu during active focus/lock modes
-                    if (handlePowerMenuBlockIfNeeded(eventPackageName, eventClassName, node)) {
+                    if (handlePowerMenuBlockIfNeeded(targetPkgForCheck, eventClassName, node)) {
                         return@submit
                     }
 
                     // Intercept Recent Apps / Overview / Home swipe-up during Offline Mode or Focus Blackout Mode
-                    if (handleRecentsOrHomeBlockIfNeeded(eventPackageName, eventClassName)) {
+                    if (handleRecentsOrHomeBlockIfNeeded(targetPkgForCheck, eventClassName)) {
                         return@submit
                     }
 
-                    // CRITICAL FIX: Always run tamper, permissions, uninstall & time-changer protection
-                    // for Settings, Package Installers, and Permission Controllers whenever Admin,
-                    // Invincible Mode, Offline Learning, Anki Lock, or Focus is active!
-                    if (eventPackageName in TAMPER_PROTECTED_PACKAGES) {
+                    // Always run tamper, whole Device Admin window, permissions, uninstall & time-changer protection!
+                    if (targetPkgForCheck in TAMPER_PROTECTED_PACKAGES ||
+                        targetPkgForCheck in com.mindful.android.AppConstants.UNINSTALL_HOST_PACKAGES ||
+                        eventPackageName in TAMPER_PROTECTED_PACKAGES
+                    ) {
                         deviceFeaturesManager.blockFeatures(
-                            packageName = eventPackageName,
+                            packageName = if (targetPkgForCheck in TAMPER_PROTECTED_PACKAGES ||
+                                targetPkgForCheck in com.mindful.android.AppConstants.UNINSTALL_HOST_PACKAGES
+                            ) targetPkgForCheck else eventPackageName,
                             node = node,
                             wellbeing = wellbeing.copy(),
-                            eventClassName = eventClassName.takeIf { eventWindowId == root.windowId },
+                            eventClassName = eventClassName,
                         )
                     }
 
                     // Process wellbeing + study content blocking
                     if (shouldBlockContent() || shouldBlockStudyContent()) {
                         processEventInBackground(
-                            packageName = eventPackageName,
+                            packageName = targetPkgForCheck,
                             node = node,
                             wellBeing = wellbeing.copy(),
                             currentStudyConfig = studyConfig.copy(),
@@ -1109,7 +1128,11 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
     private fun shouldBlockStudyContent(): Boolean {
         return studyConfig.youtubeStudyEnabled ||
                 studyConfig.instagramDirectOnlyEnabled ||
-                (studyConfig.chromeStudyAllowlistEnabled && isFocusWorkPhaseActive)
+                studyConfig.chromeStudyAllowlistEnabled ||
+                isFocusWorkPhaseActive ||
+                SharedPrefsHelper.getOfflineLearningRemainingMs(this) > 0L ||
+                SharedPrefsHelper.isInvincibleModeOn(this) ||
+                PermissionsHelper.getAndAskAdminPermission(this, false)
     }
 
 

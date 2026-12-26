@@ -70,6 +70,13 @@ object AppConstants {
     val TAMPER_PROTECTED_PACKAGES: Set<String> =
         SETTINGS_PACKAGES + INSTALLER_PACKAGES + PERMISSION_CONTROLLER_PACKAGES
 
+    // Launcher / store hosts where uninstall confirmation dialogs can appear outside PackageInstaller
+    val UNINSTALL_HOST_PACKAGES: Set<String> = setOf(
+        "com.miui.home",
+        "com.android.vending",
+        "com.miui.cleanmaster",
+    )
+
     // Platforms package names
     const val SYSTEM_SETTINGS_PACKAGE: String = "com.android.settings"
     const val INSTAGRAM_PACKAGE: String = "com.instagram.android"

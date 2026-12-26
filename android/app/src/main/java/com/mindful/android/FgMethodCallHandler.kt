@@ -967,6 +967,71 @@ class FgMethodCallHandler(
                 }
             }
 
+            "getCalendarStatus" -> {
+                result.success(
+                    com.mindful.android.helpers.device.GoogleCalendarHelper.getStatusMap(context)
+                )
+            }
+
+            "requestCalendarPermission" -> {
+                result.success(
+                    activity?.let {
+                        com.mindful.android.helpers.device.GoogleCalendarHelper.requestPermission(it)
+                    } ?: false
+                )
+            }
+
+            "upsertCalendarEvent" -> {
+                val eventId = call.argument<Number>("eventId")?.toLong()
+                val title = call.argument<String>("title")?.trim().orEmpty()
+                val startMs = call.argument<Number>("startMs")?.toLong() ?: 0L
+                val durationMinutes = call.argument<Number>("durationMinutes")?.toInt() ?: 30
+                val savedId = com.mindful.android.helpers.device.GoogleCalendarHelper.upsertEvent(
+                    context = context,
+                    existingEventId = eventId,
+                    title = title,
+                    startMs = startMs,
+                    durationMinutes = durationMinutes,
+                )
+                result.success(savedId)
+            }
+
+            "deleteCalendarEvent" -> {
+                val eventId = call.argument<Number>("eventId")?.toLong() ?: -1L
+                result.success(
+                    com.mindful.android.helpers.device.GoogleCalendarHelper.deleteEvent(
+                        context = context,
+                        eventId = eventId,
+                    )
+                )
+            }
+
+            "getUpcomingCalendarEvents" -> {
+                val daysAhead = call.argument<Number>("daysAhead")?.toInt() ?: 7
+                result.success(
+                    com.mindful.android.helpers.device.GoogleCalendarHelper.getUpcomingEvents(
+                        context = context,
+                        daysAhead = daysAhead,
+                    )
+                )
+            }
+
+            "openInGoogleCalendar" -> {
+                val eventId = call.argument<Number>("eventId")?.toLong()
+                val title = call.argument<String>("title")?.trim().orEmpty()
+                val startMs = call.argument<Number>("startMs")?.toLong() ?: 0L
+                val durationMinutes = call.argument<Number>("durationMinutes")?.toInt() ?: 30
+                result.success(
+                    com.mindful.android.helpers.device.GoogleCalendarHelper.openInGoogleCalendar(
+                        context = context,
+                        title = title,
+                        startMs = startMs,
+                        durationMinutes = durationMinutes,
+                        eventId = eventId,
+                    )
+                )
+            }
+
             else -> result.notImplemented()
         }
     }

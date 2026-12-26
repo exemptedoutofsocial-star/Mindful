@@ -2694,6 +2694,11 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   final _taskController = TextEditingController();
   final _taskFocusNode = FocusNode();
   bool _adding = false;
+  bool _syncingCalendar = false;
+  bool _hasCalendarPerm = false;
+  String _calendarAccount = '';
+  int? _pendingDueMs;
+  int _pendingDurationMins = 30;
 
   @override
   void initState() {
@@ -2701,6 +2706,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     Future.microtask(() async {
       await ref.read(studyProgressProvider.notifier).load();
       await ref.read(dailyTodosProvider.notifier).load();
+      await _refreshCalendarStatus();
       if (widget.autoFocusAdd && mounted) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _taskFocusNode.requestFocus();
@@ -2716,15 +2722,132 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     super.dispose();
   }
 
+  Future<void> _refreshCalendarStatus() async {
+    final status = await MethodChannelService.instance.getCalendarStatus();
+    if (!mounted) return;
+    setState(() {
+      _hasCalendarPerm = status['hasPermission'] == true;
+      _calendarAccount = (status['accountName'] as String? ?? '').trim();
+    });
+  }
+
+  Future<void> _connectOrSyncCalendar() async {
+    if (_syncingCalendar) return;
+    setState(() => _syncingCalendar = true);
+    try {
+      if (!_hasCalendarPerm) {
+        await MethodChannelService.instance.requestCalendarPermission();
+        await Future.delayed(const Duration(milliseconds: 600));
+        await _refreshCalendarStatus();
+        if (!mounted) return;
+        if (!_hasCalendarPerm) {
+          context.showSnackAlert(
+            "Allow Calendar permission to sync To-Do tasks with Google Calendar.",
+          );
+          return;
+        }
+      }
+      final count = await ref
+          .read(dailyTodosProvider.notifier)
+          .syncFromGoogleCalendar(daysAhead: 7);
+      if (!mounted) return;
+      context.showSnackAlert(
+        count < 0
+            ? "Calendar permission required."
+            : count == 0
+                ? "Google Calendar is up to date."
+                : "Synced $count event${count == 1 ? '' : 's'} from Google Calendar.",
+      );
+    } finally {
+      if (mounted) setState(() => _syncingCalendar = false);
+    }
+  }
+
+  Future<(int, int)?> _pickDateTimeAndDuration({
+    int? initialEpochMs,
+    int initialDurationMins = 30,
+  }) async {
+    final now = DateTime.now();
+    final base = initialEpochMs != null && initialEpochMs > 0
+        ? DateTime.fromMillisecondsSinceEpoch(initialEpochMs)
+        : now.add(const Duration(hours: 1));
+    final date = await showDatePicker(
+      context: context,
+      initialDate: base.isBefore(now) ? now : base,
+      firstDate: now.subtract(const Duration(days: 1)),
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !mounted) return null;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: base.hour, minute: base.minute),
+    );
+    if (time == null || !mounted) return null;
+    final scheduled = DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    final duration = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text("Duration"),
+        children: [15, 30, 45, 60, 90, 120].map((m) {
+          final label = m >= 60
+              ? (m % 60 == 0 ? '${m ~/ 60}h' : '${m ~/ 60}h ${m % 60}m')
+              : '${m}m';
+          return SimpleDialogOption(
+            onPressed: () => Navigator.of(ctx).pop(m),
+            child: Text(
+              m == initialDurationMins ? '$label (current)' : label,
+              style: TextStyle(
+                fontWeight: m == initialDurationMins
+                    ? FontWeight.bold
+                    : FontWeight.normal,
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+    if (duration == null) return null;
+    return (scheduled.millisecondsSinceEpoch, duration);
+  }
+
+  String _formatShortDue(int epochMs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+      return 'Today $hh:$mm';
+    }
+    return '${dt.day}/${dt.month} $hh:$mm';
+  }
+
   Future<void> _addTask() async {
     final text = _taskController.text.trim();
     if (text.isEmpty || _adding) return;
     _adding = true;
     try {
-      final saved = await ref.read(dailyTodosProvider.notifier).addTask(text);
+      final saved = await ref.read(dailyTodosProvider.notifier).addTask(
+            text,
+            dueEpochMs: _pendingDueMs,
+            durationMinutes: _pendingDurationMins,
+            syncToCalendar: _hasCalendarPerm,
+          );
       if (!mounted) return;
       if (saved && _taskController.text.trim() == text) {
         _taskController.clear();
+        if (_pendingDueMs != null) {
+          final dueMs = _pendingDueMs!;
+          final dur = _pendingDurationMins;
+          setState(() {
+            _pendingDueMs = null;
+            _pendingDurationMins = 30;
+          });
+          context.showSnackAlert(
+            _hasCalendarPerm
+                ? "Added & linked to Google Calendar (${_formatShortDue(dueMs)} • ${dur}m)."
+                : "Task added with time (${_formatShortDue(dueMs)}). Connect Calendar to auto-sync.",
+          );
+        }
       } else if (!saved) {
         context.showSnackAlert("Task could not be saved. Please try again.");
       }
@@ -2761,6 +2884,64 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
           padding: EdgeInsets.only(bottom: 10),
           child: SubjectFocusSummaryCard(),
         ).sliver,
+        // Google Calendar Sync bar
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: RoundedContainer(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Icon(
+                  FluentIcons.calendar_ltr_20_filled,
+                  size: 18,
+                  color: _hasCalendarPerm ? Colors.teal : Colors.grey,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      StyledText(
+                        _hasCalendarPerm
+                            ? "Google Calendar linked"
+                            : "Link Google Calendar",
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      StyledText(
+                        _hasCalendarPerm
+                            ? (_calendarAccount.isNotEmpty
+                                ? _calendarAccount
+                                : "Timed tasks auto-sync with reminders")
+                            : "Sync timed tasks & upcoming events",
+                        fontSize: 11,
+                        isSubtitle: true,
+                      ),
+                    ],
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: Icon(
+                    _hasCalendarPerm
+                        ? FluentIcons.arrow_sync_20_regular
+                        : FluentIcons.link_20_regular,
+                    size: 15,
+                  ),
+                  label: Text(
+                    _syncingCalendar
+                        ? "Syncing..."
+                        : (_hasCalendarPerm ? "Sync" : "Connect"),
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: _syncingCalendar ? null : _connectOrSyncCalendar,
+                ),
+              ],
+            ),
+          ),
+        ).sliver,
         Row(
           children: [
             const Expanded(child: ContentSectionHeader(title: "Daily To-Do")),
@@ -2776,30 +2957,70 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
             ),
           ],
         ).sliver,
-        // Pinned input + Add button always visible above the keyboard
+        // Pinned input + time picker + Add button always visible above the keyboard
         Padding(
           padding: EdgeInsets.only(bottom: 8 + (bottomInset > 0 ? 8 : 0)),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _taskController,
-                  focusNode: _taskFocusNode,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _addTask(),
-                  decoration: const InputDecoration(
-                    hintText: "Add one gentle task...",
-                    border: OutlineInputBorder(),
-                    isDense: true,
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _taskController,
+                      focusNode: _taskFocusNode,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _addTask(),
+                      decoration: const InputDecoration(
+                        hintText: "Add one gentle task...",
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
                   ),
+                  IconButton(
+                    tooltip: "Pick date & time (Google Calendar)",
+                    icon: Icon(
+                      _pendingDueMs != null
+                          ? FluentIcons.calendar_clock_20_filled
+                          : FluentIcons.calendar_clock_20_regular,
+                      color: _pendingDueMs != null ? Colors.teal : null,
+                    ),
+                    onPressed: () async {
+                      final picked = await _pickDateTimeAndDuration(
+                        initialEpochMs: _pendingDueMs,
+                        initialDurationMins: _pendingDurationMins,
+                      );
+                      if (picked == null || !mounted) return;
+                      setState(() {
+                        _pendingDueMs = picked.$1;
+                        _pendingDurationMins = picked.$2;
+                      });
+                    },
+                  ),
+                  FilledButton.icon(
+                    icon: const Icon(FluentIcons.add_20_filled),
+                    label: const Text("Add"),
+                    onPressed: _addTask,
+                  ),
+                ],
+              ),
+              if (_pendingDueMs != null) ...[
+                const SizedBox(height: 6),
+                InputChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: const Icon(FluentIcons.calendar_clock_16_regular,
+                      size: 14),
+                  label: Text(
+                    "${_formatShortDue(_pendingDueMs!)} • ${_pendingDurationMins}m",
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  onDeleted: () => setState(() {
+                    _pendingDueMs = null;
+                    _pendingDurationMins = 30;
+                  }),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                icon: const Icon(FluentIcons.add_20_filled),
-                label: const Text("Add"),
-                onPressed: _addTask,
-              ),
+              ],
             ],
           ),
         ).sliver,
@@ -2821,6 +3042,14 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
             delegate: SliverChildBuilderDelegate(
               (context, i) {
                 final task = displayedTodos[i];
+                final dueLabel = task.formattedDueTime;
+                final subtitle = task.isDone
+                    ? (dueLabel != null
+                        ? "Completed (+15 XP) • $dueLabel"
+                        : "Completed (+15 XP)")
+                    : dueLabel != null
+                        ? "$dueLabel (${task.durationMinutes}m)${task.calendarEventId != null ? ' • Calendar' : ''}"
+                        : "Tap play to start focus";
                 return DefaultListTile(
                   position: displayedTodos.length == 1
                       ? ItemPosition.none
@@ -2834,11 +3063,59 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                     onChanged: (_) => notifier.toggleTask(task.id),
                   ),
                   titleText: task.title,
-                  subtitleText:
-                      task.isDone ? "Completed (+15 XP)" : "Tap play to start focus",
+                  subtitleText: subtitle,
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      IconButton(
+                        tooltip: task.calendarEventId != null
+                            ? "Open in Google Calendar"
+                            : "Schedule in Google Calendar",
+                        icon: Icon(
+                          task.calendarEventId != null
+                              ? FluentIcons.calendar_checkmark_20_filled
+                              : FluentIcons.calendar_add_20_regular,
+                          size: 19,
+                          color:
+                              task.calendarEventId != null ? Colors.teal : null,
+                        ),
+                        onPressed: () async {
+                          if (task.calendarEventId != null) {
+                            await MethodChannelService.instance
+                                .openInGoogleCalendar(
+                              eventId: task.calendarEventId,
+                              title: task.title,
+                              startMs: task.dueEpochMs ?? 0,
+                              durationMinutes: task.durationMinutes,
+                            );
+                            return;
+                          }
+                          final picked = await _pickDateTimeAndDuration(
+                            initialEpochMs: task.dueEpochMs,
+                            initialDurationMins: task.durationMinutes,
+                          );
+                          if (picked == null || !mounted) return;
+                          await notifier.scheduleTask(
+                            task.id,
+                            dueEpochMs: picked.$1,
+                            durationMinutes: picked.$2,
+                            syncToCalendar: _hasCalendarPerm,
+                          );
+                          if (!context.mounted) return;
+                          if (!_hasCalendarPerm) {
+                            await MethodChannelService.instance
+                                .openInGoogleCalendar(
+                              title: task.title,
+                              startMs: picked.$1,
+                              durationMinutes: picked.$2,
+                            );
+                          } else {
+                            context.showSnackAlert(
+                              "Linked '${task.title}' to Google Calendar.",
+                            );
+                          }
+                        },
+                      ),
                       IconButton(
                         tooltip: "Start Focus",
                         icon: const Icon(FluentIcons.play_20_regular),

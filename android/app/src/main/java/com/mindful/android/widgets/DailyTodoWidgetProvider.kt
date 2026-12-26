@@ -72,27 +72,35 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
             val rawProgress = SharedPrefsHelper.getSetStudyProgressJson(context, null)
             val todayKey = DateTimeUtils.todayDateKey()
 
-            val pendingTasks = mutableListOf<String>()
+            val pendingEntries = mutableListOf<Triple<String, String, Long>>()
             var totalPending = 0
             var doneToday = 0
 
             runCatching {
                 val arr = JSONArray(rawTodos)
+                val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val isDone = obj.optBoolean("isDone", false)
                     val completedDate = obj.optString("completedDateKey", "")
                     val title = obj.optString("title", "").trim()
+                    val dueMs = obj.optLong("dueEpochMs", 0L)
                     if (isDone) {
                         if (completedDate == todayKey) doneToday++
                     } else if (title.isNotEmpty()) {
                         totalPending++
-                        if (pendingTasks.size < 4) {
-                            pendingTasks.add(title)
+                        val label = if (dueMs > 0L) {
+                            "$title • ${timeFmt.format(java.util.Date(dueMs))}"
+                        } else {
+                            title
                         }
+                        pendingEntries.add(Triple(title, label, if (dueMs > 0L) dueMs else Long.MAX_VALUE))
                     }
                 }
             }
+            val pendingTasks = pendingEntries
+                .sortedBy { it.third }
+                .take(4)
 
             var dailyGoal = 3
             var streak = 0
@@ -159,9 +167,9 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
                 views.setViewVisibility(R.id.widget_todo_empty, View.GONE)
                 for (i in ROW_IDS.indices) {
                     if (i < pendingTasks.size) {
-                        val title = pendingTasks[i]
+                        val (title, label, _) = pendingTasks[i]
                         views.setViewVisibility(ROW_IDS[i], View.VISIBLE)
-                        views.setTextViewText(ROW_TEXT_IDS[i], "○  $title")
+                        views.setTextViewText(ROW_TEXT_IDS[i], "○  $label")
                         views.setOnClickPendingIntent(ROW_TEXT_IDS[i], statsIntent)
                         val encodedTask = Uri.encode(title)
                         val playIntent = AppUtils.getPendingIntentForMindfulUri(

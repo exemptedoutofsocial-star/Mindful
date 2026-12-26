@@ -6,6 +6,7 @@ import com.mindful.android.AppConstants.INSTALLER_PACKAGES
 import com.mindful.android.AppConstants.PERMISSION_CONTROLLER_PACKAGES
 import com.mindful.android.AppConstants.SETTINGS_PACKAGES
 import com.mindful.android.AppConstants.TAMPER_PROTECTED_PACKAGES
+import com.mindful.android.AppConstants.UNINSTALL_HOST_PACKAGES
 import com.mindful.android.R
 import com.mindful.android.helpers.device.PermissionsHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
@@ -17,13 +18,14 @@ class DeviceFeaturesManager(
 ) {
 
     /**
-     * Enforces tamper & permissions protection across Settings, Package Installers, and
-     * Permission Controllers:
+     * Enforces tamper & permissions protection across Settings, Package Installers,
+     * Permission Controllers, and launcher/store uninstall dialogs:
      * - Date & Time (Time-Changer Blocker): blocked during Admin, Invincible, Offline, Anki Lock, or Focus.
-     * - Uninstall dialog, App Info (Force stop / Clear data / Uninstall), Permission Controller,
-     *   Accessibility toggle, Device Admin deactivation, and Special App Access revocations:
-     *   blocked whenever Device Admin OR Invincible Mode is active (while still allowing
-     *   activation dialogs when a permission is NOT yet granted!).
+     * - Entire Device Admin window (apps list, detail page, and deactivation countdown): blocked
+     *   whenever Device Admin is ALREADY enabled (so initial activation still works!).
+     * - Uninstall dialogs, App Info (Force stop / Clear data / Uninstall), Permission Controller,
+     *   Accessibility toggle, and Special App Access revocations: blocked whenever Device Admin
+     *   OR Invincible Mode is active.
      */
     fun blockFeatures(
         packageName: String,
@@ -31,7 +33,9 @@ class DeviceFeaturesManager(
         wellbeing: Wellbeing,
         eventClassName: String? = null,
     ) {
-        if (packageName !in TAMPER_PROTECTED_PACKAGES) return
+        if (packageName !in TAMPER_PROTECTED_PACKAGES && packageName !in UNINSTALL_HOST_PACKAGES) {
+            return
+        }
         val blockReason = detectTamperBlockReason(
             context = context,
             node = node,
@@ -60,6 +64,8 @@ class DeviceFeaturesManager(
             "delete app",
             "remove app",
             "do you want to uninstall",
+            "uninstall this app",
+            "are you sure you want to uninstall",
         )
         private val DATE_TIME_LABELS = listOf(
             "Date & time",
@@ -81,6 +87,23 @@ class DeviceFeaturesManager(
             "ZonePicker",
             "TimeZone",
             "DateTime",
+        )
+        private val ADMIN_CLASS_HINTS = listOf(
+            "DeviceAdminSettings",
+            "DeviceAdminAdd",
+            "DeviceAdminList",
+            "DeviceAdministrator",
+            "DeviceAdmin",
+        )
+        private val ADMIN_WINDOW_LABELS = listOf(
+            "Device admin apps",
+            "Device administrators",
+            "Device admin app",
+            "Deactivate this device admin app",
+            "Manage device admin",
+            "Active device admin",
+            "I'm aware of the possible risks",
+            "Remove this device admin",
         )
         private val ACCESSIBILITY_CLASS_HINTS = listOf(
             "Accessibility",
@@ -123,8 +146,30 @@ class DeviceFeaturesManager(
         }
 
         private fun hasText(node: AccessibilityNodeInfo, text: String): Boolean =
-            runCatching { node.findAccessibilityNodeInfosByText(text).isNotEmpty() }
-                .getOrDefault(false)
+            runCatching {
+                node.findAccessibilityNodeInfosByText(text).any { it.isVisibleToUser }
+            }.getOrDefault(false)
+
+        private fun hasAnyTextOrDesc(node: AccessibilityNodeInfo, needle: String): Boolean {
+            if (hasText(node, needle)) return true
+            return runCatching {
+                val lower = needle.lowercase()
+                val queue = ArrayDeque<AccessibilityNodeInfo>()
+                queue.add(node)
+                var visited = 0
+                while (queue.isNotEmpty() && visited < 120) {
+                    val cur = queue.removeFirst()
+                    visited++
+                    val desc = cur.contentDescription?.toString()?.lowercase().orEmpty()
+                    if (cur.isVisibleToUser && desc.contains(lower)) return@runCatching true
+                    val count = cur.childCount.coerceAtMost(16)
+                    for (i in 0 until count) {
+                        cur.getChild(i)?.let { queue.addLast(it) }
+                    }
+                }
+                false
+            }.getOrDefault(false)
+        }
 
         private fun mentionsMindful(node: AccessibilityNodeInfo, appName: String): Boolean {
             val matches = runCatching { node.findAccessibilityNodeInfosByText(appName) }
@@ -134,12 +179,14 @@ class DeviceFeaturesManager(
             }
             if (matches.any {
                     val t = it.text?.toString().orEmpty()
-                    t.contains(appName, ignoreCase = true) && t.length <= appName.length + 28
+                    val d = it.contentDescription?.toString().orEmpty()
+                    (t.contains(appName, ignoreCase = true) && t.length <= appName.length + 32) ||
+                        (d.contains(appName, ignoreCase = true) && d.length <= appName.length + 32)
                 }
             ) {
                 return true
             }
-            return hasText(node, "com.mindful.android")
+            return hasAnyTextOrDesc(node, "com.mindful.android")
         }
 
         private fun isMindfulPermissionScreen(
@@ -148,8 +195,7 @@ class DeviceFeaturesManager(
             eventClassName: String?,
         ): Boolean {
             val cls = eventClassName.orEmpty()
-            val mentions = mentionsMindful(node, appName)
-            if (!mentions) return false
+            if (!mentionsMindful(node, appName)) return false
             val classHit = SPECIAL_ACCESS_CLASS_HINTS.any { cls.contains(it, ignoreCase = true) }
             val labelHit = SPECIAL_ACCESS_LABELS.any { hasText(node, it) }
             val permissionControllerUi = hasText(node, "App permissions") ||
@@ -158,6 +204,30 @@ class DeviceFeaturesManager(
                 hasText(node, "Pause app activity if unused") ||
                 hasText(node, "Revoke")
             return classHit || labelHit || permissionControllerUi
+        }
+
+        private fun isDeviceAdminWindowOpen(
+            node: AccessibilityNodeInfo,
+            eventClassName: String?,
+        ): Boolean {
+            val cls = eventClassName.orEmpty()
+            if (ADMIN_CLASS_HINTS.any { cls.contains(it, ignoreCase = true) }) {
+                return true
+            }
+            if (ADMIN_WINDOW_LABELS.any { hasText(node, it) }) {
+                return true
+            }
+            // Fallback for HyperOS / OEM Device Admin list/detail pages that only show "Device admin" + toggle/risk cue
+            if (hasText(node, "Device admin") && (
+                    hasText(node, "Deactivate") ||
+                        hasText(node, "Find My Device") ||
+                        hasText(node, "Active") ||
+                        hasText(node, "risk")
+                    )
+            ) {
+                return true
+            }
+            return false
         }
 
         private fun detectTamperBlockReason(
@@ -175,6 +245,18 @@ class DeviceFeaturesManager(
             if (!adminOn && !invincibleOn && !blockTime) return null
 
             val appName: String = context.getString(R.string.app_name)
+
+            // 0. Narrow uninstall confirmation check for HyperOS Launcher (com.miui.home) & Play Store
+            if (packageName in UNINSTALL_HOST_PACKAGES) {
+                if ((adminOn || invincibleRestricting) && !uninstallAllowedNow) {
+                    val isPrompt = UNINSTALL_DIALOG_LABELS.any { hasText(node, it) }
+                    if (isPrompt && mentionsMindful(node, appName)) {
+                        return "Uninstall is locked by Device Admin / Invincible Mode."
+                    }
+                }
+                return null
+            }
+
             val hasMindful = mentionsMindful(node, appName)
 
             // 1. Standalone Uninstall Dialog (stock, Google, HyperOS/MIUI, Samsung Package Installer)
@@ -221,26 +303,13 @@ class DeviceFeaturesManager(
 
             if (!adminOn && !invincibleOn) return null
 
-            val accessibilityOn = PermissionsHelper.getAndAskAccessibilityPermission(context, false)
-
-            // 4. Device Admin deactivation screen (never block initial activation!)
-            val isAdminActivationScreen =
-                hasText(node, "Activate this device admin app") ||
-                    hasText(node, "Activate device admin app") ||
-                    (hasText(node, "Activate") && !hasText(node, "Deactivate"))
-            val isAdminSectionOpen = adminOn && !isAdminActivationScreen && (
-                runCatching {
-                    node.findAccessibilityNodeInfosByViewId("$packageName:id/admin_name")
-                        .firstOrNull()?.text?.toString().equals(appName, ignoreCase = true)
-                }.getOrDefault(false) ||
-                    (hasMindful && (
-                        hasText(node, "Deactivate this device admin app") ||
-                            hasText(node, "Deactivate")
-                        ))
-                )
-            if (isAdminSectionOpen) {
-                return "Device Admin deactivation is blocked during Invincible Mode."
+            // 4. ENTIRE Device Admin window (list, detail page, and HyperOS deactivation countdown!)
+            // Locked whenever Device Admin is already enabled (initial setup when adminOn == false still works!).
+            if (adminOn && isDeviceAdminWindowOpen(node, eventClassName)) {
+                return "Device Admin settings are completely locked while tamper protection is enabled."
             }
+
+            val accessibilityOn = PermissionsHelper.getAndAskAccessibilityPermission(context, false)
 
             // 5. Accessibility toggle screen for Mindful (only block when already enabled!)
             if (accessibilityOn && (adminOn || invincibleRestricting) && hasMindful) {
@@ -258,11 +327,9 @@ class DeviceFeaturesManager(
             }
 
             // 6. Mindful's own App Info screen (Force Stop / Clear Data / Uninstall / Permissions)
-            // FIXED: enforce on EITHER Device Admin OR Invincible Mode (not only Admin!).
             if ((adminOn || invincibleRestricting) && hasMindful) {
                 val hasDangerousAction = APP_INFO_DANGEROUS_LABELS.any { hasText(node, it) }
                 if (hasDangerousAction) {
-                    // Only allow Uninstall when explicitly inside the user's scheduled uninstall window
                     val onlyUninstallShown = hasText(node, "Uninstall") &&
                         !hasText(node, "Force stop") &&
                         !hasText(node, "Clear data") &&

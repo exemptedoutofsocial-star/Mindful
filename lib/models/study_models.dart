@@ -813,6 +813,10 @@ class DailyTodoItem {
   final bool isDone;
   final int createdAtMs;
   final String? completedDateKey;
+  final int? dueEpochMs;
+  final int durationMinutes;
+  final int? calendarEventId;
+  final bool fromCalendar;
 
   const DailyTodoItem({
     required this.id,
@@ -820,13 +824,45 @@ class DailyTodoItem {
     this.isDone = false,
     required this.createdAtMs,
     this.completedDateKey,
+    this.dueEpochMs,
+    this.durationMinutes = 30,
+    this.calendarEventId,
+    this.fromCalendar = false,
   });
+
+  String? get formattedDueTime {
+    final ms = dueEpochMs;
+    if (ms == null || ms <= 0) return null;
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    final now = DateTime.now();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final isToday =
+        dt.year == now.year && dt.month == now.month && dt.day == now.day;
+    final tomorrow = now.add(const Duration(days: 1));
+    final isTomorrow = dt.year == tomorrow.year &&
+        dt.month == tomorrow.month &&
+        dt.day == tomorrow.day;
+    if (isToday) return 'Today • $hh:$mm';
+    if (isTomorrow) return 'Tomorrow • $hh:$mm';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${dt.day} ${months[dt.month - 1]} • $hh:$mm';
+  }
 
   DailyTodoItem copyWith({
     String? title,
     bool? isDone,
     String? completedDateKey,
     bool clearCompletedDate = false,
+    int? dueEpochMs,
+    bool clearDueDate = false,
+    int? durationMinutes,
+    int? calendarEventId,
+    bool clearCalendarLink = false,
+    bool? fromCalendar,
   }) =>
       DailyTodoItem(
         id: id,
@@ -835,6 +871,12 @@ class DailyTodoItem {
         createdAtMs: createdAtMs,
         completedDateKey:
             clearCompletedDate ? null : (completedDateKey ?? this.completedDateKey),
+        dueEpochMs: clearDueDate ? null : (dueEpochMs ?? this.dueEpochMs),
+        durationMinutes: durationMinutes ?? this.durationMinutes,
+        calendarEventId: clearCalendarLink
+            ? null
+            : (calendarEventId ?? this.calendarEventId),
+        fromCalendar: fromCalendar ?? this.fromCalendar,
       );
 
   Map<String, dynamic> toJson() => {
@@ -843,6 +885,10 @@ class DailyTodoItem {
         'isDone': isDone,
         'createdAtMs': createdAtMs,
         if (completedDateKey != null) 'completedDateKey': completedDateKey,
+        if (dueEpochMs != null) 'dueEpochMs': dueEpochMs,
+        'durationMinutes': durationMinutes,
+        if (calendarEventId != null) 'calendarEventId': calendarEventId,
+        if (fromCalendar) 'fromCalendar': fromCalendar,
       };
 
   static List<DailyTodoItem> listFromJsonString(String raw) {
@@ -856,6 +902,11 @@ class DailyTodoItem {
           isDone: m['isDone'] as bool? ?? false,
           createdAtMs: (m['createdAtMs'] as num?)?.toInt() ?? 0,
           completedDateKey: m['completedDateKey'] as String?,
+          dueEpochMs: (m['dueEpochMs'] as num?)?.toInt(),
+          durationMinutes:
+              ((m['durationMinutes'] as num?)?.toInt() ?? 30).clamp(5, 720).toInt(),
+          calendarEventId: (m['calendarEventId'] as num?)?.toInt(),
+          fromCalendar: m['fromCalendar'] as bool? ?? false,
         );
       }).toList();
     } catch (_) {
