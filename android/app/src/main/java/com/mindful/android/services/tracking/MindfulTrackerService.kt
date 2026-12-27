@@ -129,6 +129,9 @@ class MindfulTrackerService : Service() {
             (intent == null && !restrictionManager.isIdle)
         ) {
             startFgService()
+            // An alarm can start a new vault while this service is already
+            // running. In that case onCreate and the binder callback do not run.
+            refreshStudyConfig(checkIdle = false)
             return START_STICKY
         }
 
@@ -220,7 +223,7 @@ class MindfulTrackerService : Service() {
                 .getHomeLauncherPackages(packageManager, this.packageName)
 
             /// check current restrictions
-            restrictionManager.finishHourlyObservation()
+            restrictionManager.finishHourlyObservation(nextPackage = packageName)
             val currentOrFutureState = restrictionManager.isAppRestricted(packageName, countLaunch)
             Log.d(TAG, "onNewAppLaunch: $packageName's evaluated state => $currentOrFutureState")
 

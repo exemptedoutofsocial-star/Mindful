@@ -78,6 +78,16 @@ class StudyPolicyTest {
     }
 
     @Test
+    fun cooldownAloneKeepsTheTrackerAliveOnlyForSelectedApps() {
+        val chat = config.copy(chatApps = setOf("chat"))
+        assertFalse(chat.needsChatTracking)
+        assertTrue(chat.copy(chatReopenCooldownEnabled = true).needsChatTracking)
+        assertTrue(chat.copy(hourlyChatLimitEnabled = true).needsChatTracking)
+        assertTrue(chat.copy(scheduledChatEnabled = true).needsChatTracking)
+        assertFalse(config.copy(chatReopenCooldownEnabled = true).needsChatTracking)
+    }
+
+    @Test
     fun browserLandingExceptionDoesNotAllowSearchOrRedirects() {
         assertTrue(StudyConfig.isBrowserLandingPage("https://www.google.com/"))
         assertFalse(StudyConfig.isBrowserLandingPage("google.com/search?q=anything"))

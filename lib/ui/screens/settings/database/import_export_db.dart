@@ -9,25 +9,26 @@
  */
 
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:mindful/core/enums/item_position.dart';
 import 'package:mindful/core/extensions/ext_build_context.dart';
 import 'package:mindful/core/extensions/ext_widget.dart';
+import 'package:mindful/core/services/database_backup.dart';
 import 'package:mindful/core/services/drift_db_service.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/config/hero_tags.dart';
 import 'package:mindful/core/utils/db_utils.dart';
 import 'package:mindful/ui/common/content_section_header.dart';
 import 'package:mindful/ui/common/default_list_tile.dart';
+import 'package:mindful/ui/dialogs/confirmation_dialog.dart';
 import 'package:mindful/ui/dialogs/time_countdown_dialog.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:mindful/ui/transitions/default_hero.dart';
 import 'package:sliver_tools/sliver_tools.dart';
 
@@ -86,47 +87,54 @@ class _ImportExportDbState extends ConsumerState<ImportExportDb> {
   }
 
   void _importDatabase() async {
+    if (_isImporting || _isExporting) return;
     try {
       setState(() => _isImporting = true);
 
-      /// Original DB file
-      final originalDbFile = File(await getSqliteDbPath());
       final result = await FilePicker.platform.pickFiles(
         compressionQuality: 0,
         type: FileType.any,
       );
-
-      if (result == null ||
-          result.count < 1 ||
-          result.files.first.extension != 'sqlite') {
-        throw Exception(
-          'Either selected file is null or invalid extension',
-        );
+      if (!mounted || result == null || result.count == 0) return;
+      final selected = result.files.first;
+      if (selected.extension?.toLowerCase() != 'sqlite') {
+        throw const FormatException('Select a Mindful SQLite backup');
       }
-
-      /// Backup DB file
-      final backupFile = File(result.files.first.xFile.path);
-
-      if (await backupFile.exists()) {
-        /// dispose, clean, copy
-        await DriftDbService.instance.driftDb.close();
-        await originalDbFile.delete();
-        await backupFile.copy(originalDbFile.path);
-
-        /// let user know about the restart
-        mounted
-            ? await showCountDownDialog(
-                context: context,
-                heroTag: HeroTags.importDatabaseTileTag,
-                timerDuration: 5.seconds,
-                title: context.locale.app_restart_dialog_title,
-                info: context.locale.app_restart_dialog_info,
-                icon: FluentIcons.arrow_repeat_all_20_filled,
-                onCountDownFinish: MethodChannelService.instance.restartApp,
-              )
-            : await MethodChannelService.instance.restartApp();
+      final confirmed = await showConfirmationDialog(
+        context: context,
+        heroTag: HeroTags.importDatabaseTileTag,
+        title: context.locale.import_db_tile_title,
+        info: 'This will replace the current database with the selected backup. '
+            'Export your current data first if you want to keep it.',
+        icon: FluentIcons.arrow_download_20_regular,
+        positiveLabel: context.locale.import_db_tile_title,
+      );
+      if (!mounted || !confirmed) return;
+      final service = MethodChannelService.instance;
+      if (await service.isInvincibleModeRestrictingNow()) {
+        if (mounted) {
+          context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+        }
+        return;
+      }
+      if (!mounted) return;
+      await DatabaseBackup.restore(
+        await getSqliteDbPath(),
+        File(selected.xFile.path),
+        await getTemporaryDirectory(),
+      );
+      if (mounted) {
+        await showCountDownDialog(
+          context: context,
+          heroTag: HeroTags.importDatabaseTileTag,
+          timerDuration: 5.seconds,
+          title: context.locale.app_restart_dialog_title,
+          info: context.locale.app_restart_dialog_info,
+          icon: FluentIcons.arrow_repeat_all_20_filled,
+          onCountDownFinish: service.restartApp,
+        );
       } else {
-        throw Exception('Backup file does not exist');
+        await service.restartApp();
       }
     } catch (e) {
       debugPrint("Error occurred while importing database: $e");
@@ -140,34 +148,27 @@ class _ImportExportDbState extends ConsumerState<ImportExportDb> {
   }
 
   void _exportDatabase() async {
+    if (_isImporting || _isExporting) return;
     try {
       setState(() => _isExporting = true);
 
-      /// Get the database path: /data/user/0/com.mindful.android/app_flutter/Mindful.sqlite
-      final dbFile = File(await getSqliteDbPath());
-      if (!await dbFile.exists()) {
-        throw Exception('Database file not found at ${dbFile.path}');
-      }
-
-      /// export to file
-      final dbFileBytes = await dbFile.readAsBytes();
-      final timeStamp = DateFormat('yyyy-MM-dThh-mm-ss').format(DateTime.now());
+      final dbFileBytes = await DatabaseBackup.export(
+        await getSqliteDbPath(),
+        await getTemporaryDirectory(),
+      );
+      if (!mounted) return;
+      final timeStamp = DateFormat("yyyy-MM-dd'T'HH-mm-ss").format(DateTime.now());
       final dbVersionCode = DriftDbService.instance.driftDb.schemaVersion;
       final mindfulVersionCode = MethodChannelService
           .instance.deviceInfo.mindfulVersion
           .split("+")
           .lastOrNull;
 
-      final resultPath = await FilePicker.platform.saveFile(
+      await FilePicker.platform.saveFile(
         fileName:
             "Mindful_v${mindfulVersionCode}_dbv${dbVersionCode}_$timeStamp.sqlite",
-        bytes: Uint8List.fromList(dbFileBytes),
+        bytes: dbFileBytes,
       );
-
-      /// user aborted
-      if (resultPath == null) {
-        throw Exception('User aborted the exporting operation');
-      }
     } catch (e) {
       debugPrint("Error occurred while exporting database: $e");
       if (!mounted) return;

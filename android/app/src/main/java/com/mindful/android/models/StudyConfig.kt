@@ -82,6 +82,10 @@ data class StudyConfig(
     val morningAnkiDurationMins: Int = 15,
     val morningAnkiAllowlist: Set<String> = emptySet(),
 ) {
+    val needsChatTracking: Boolean
+        get() = chatApps.isNotEmpty() &&
+            (scheduledChatEnabled || hourlyChatLimitEnabled || chatReopenCooldownEnabled)
+
     val hasYoutubeAllowlist: Boolean
         get() = allowedYoutubeChannelIds.isNotEmpty() ||
             allowedYoutubeHandles.isNotEmpty() ||

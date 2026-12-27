@@ -636,7 +636,7 @@ class FgMethodCallHandler(
                 }
                 scheduleMorningPlannerIfEnabled(context)
                 scheduleFixedStudySchedules(context)
-                if (cfg.scheduledChatEnabled || cfg.hourlyChatLimitEnabled || cfg.morningAnkiMandatory) {
+                if (cfg.needsChatTracking || cfg.morningAnkiMandatory) {
                     trackerServiceConn.startAndBind()
                 } else {
                     trackerServiceConn.service?.refreshStudyConfig()
@@ -1064,7 +1064,9 @@ class FgMethodCallHandler(
                 appRestrictions,
                 restrictionGroups
             )
-        } else if (appRestrictions?.isNotEmpty() == true || restrictionGroups?.isNotEmpty() == true) {
+        } else if (appRestrictions?.isNotEmpty() == true || restrictionGroups?.isNotEmpty() == true ||
+            StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null)).needsChatTracking
+        ) {
             trackerServiceConn.startAndBind()
         }
     }

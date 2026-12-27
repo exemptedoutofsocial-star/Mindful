@@ -8,6 +8,8 @@
  *
  */
 
+import 'dart:async';
+
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
@@ -30,6 +32,15 @@ class NavigationService {
   // NOTE: To test  => adb shell am start -W -a android.intent.action.VIEW -d "com.mindful.android://open/settings?tab=1" com.mindful.android.debug
   /// App links package instance
   final _appLinks = AppLinks();
+  StreamSubscription<Uri>? _links;
+  int _initialization = 0;
+
+  static bool acceptsLink(Uri uri) =>
+      uri.scheme == 'com.mindful.android' &&
+      uri.authority == 'open' &&
+      uri.path != AppRoutes.rootSplashPath &&
+      uri.path != AppRoutes.onboardingPath &&
+      AppRoutes.routes.containsKey(uri.path);
 
   /// Go to the initial screen after the splash screen.
   /// Forwards user to desired screen if initial deep link have path
@@ -38,40 +49,55 @@ class NavigationService {
   /// Should be called from splash screen after authentication if access is protected
   /// or Onboarding Screen after setup
   Future<void> init({required bool showChangeLogsToo}) async {
-    /// Initialize services after a delay to prevent app from lagging
-    Future.delayed(10.seconds, Initializer.initializeServicesAndSchedules);
+    final generation = ++_initialization;
+    await _links?.cancel();
+    if (_initialization != generation) return;
+    Future.delayed(10.seconds, () async {
+      if (_initialization == generation) {
+        await Initializer.initializeServicesAndSchedules();
+      }
+    });
 
-    /// Listen to changes and handle deep links when their is a valid link either on app startup
-    /// or even when app is active.
-    _appLinks.uriLinkStream.listen(
-      (uri) {
-        if (AppRoutes.routes.keys.contains(uri.path)) {
-          _goToRoute(
-            uri.path,
-            parameters: uri.queryParameters,
-          );
-        }
-      },
-    );
+    // app_links may deliver the launch URI both here and on the stream.
+    // Buffer events until the initial route is known, then handle it once.
+    Uri? pending;
+    var starting = true;
+    _links = _appLinks.uriLinkStream.listen((uri) {
+      if (generation != _initialization || !acceptsLink(uri)) return;
+      if (starting) {
+        pending = uri;
+        return;
+      }
+      _goToRoute(uri.path, parameters: uri.queryParameters);
+    }, onError: (Object error) {
+      debugPrint('Unable to read app link: ${error.runtimeType}');
+    });
 
-    /// Fetch initial deep link (handle cold-start routes reliably)
-    final initialUri = await _appLinks.getInitialLink();
-    if (initialUri == null) {
-      await _goToRoute(AppRoutes.homePath, replaceCurrent: true);
-    } else if (AppRoutes.routes.keys.contains(initialUri.path)) {
+    Uri? initialUri;
+    try {
+      initialUri = await _appLinks.getInitialLink();
+    } catch (error) {
+      debugPrint('Unable to read launch link: ${error.runtimeType}');
+    }
+    if (generation != _initialization) return;
+    final target = pending ?? initialUri;
+    starting = false;
+    if (target != null && acceptsLink(target)) {
       await _goToRoute(
-        initialUri.path,
-        parameters: initialUri.queryParameters,
+        target.path,
+        parameters: target.queryParameters,
         replaceCurrent: true,
       );
     } else {
       await _goToRoute(AppRoutes.homePath, replaceCurrent: true);
     }
 
-    /// Now push the changelog screen if needed
     if (showChangeLogsToo) {
       await Future.delayed(5.seconds);
-      await _goToRoute(AppRoutes.changeLogsPath);
+      if (generation == _initialization &&
+          AppRoutesObserver.instance.currentRoute == AppRoutes.homePath) {
+        await _goToRoute(AppRoutes.changeLogsPath);
+      }
     }
   }
 

@@ -32,8 +32,7 @@ class RestrictionManager(
                 && restrictionGroups.isEmpty()
                 && !isOfflineLearningActive()
                 && !hasActiveMorningAnkiGate()
-                && !isScheduledChatActive()
-                && !(studyConfig.hourlyChatLimitEnabled && studyConfig.chatApps.isNotEmpty())
+                && !studyConfig.needsChatTracking
 
     // Restrictions
     @Volatile private var appsRestrictions = HashMap<String, AppRestriction>()
@@ -68,6 +67,7 @@ class RestrictionManager(
     private var observedDayStart = -1L
     private var observedPackage: String? = null
     private var observedStartElapsed = 0L
+    private var chatVisitStartElapsed: Long? = null
 
     private fun hourStart(now: Long): Long = Calendar.getInstance().apply {
         timeInMillis = now
@@ -85,13 +85,20 @@ class RestrictionManager(
     }.timeInMillis
 
     @Synchronized
-    fun finishHourlyObservation() {
+    fun finishHourlyObservation(nextPackage: String? = null) {
         val pkg = observedPackage
-        if (pkg != null && pkg in studyConfig.chatApps && studyConfig.chatReopenCooldownEnabled) {
-            val stayedMs = (SystemClock.elapsedRealtime() - observedStartElapsed).coerceAtLeast(0L)
-            // Only arm cooldown if user actually opened the chat app for > 3 seconds
-            if (stayedMs >= 3_000L) {
-                lastLeftChatAppElapsed[pkg] = SystemClock.elapsedRealtime()
+        // Reminder ticks and policy refreshes re-evaluate the same foreground
+        // app. Split its usage interval without treating that as leaving chat.
+        if (pkg == null || pkg != nextPackage) {
+            val entered = chatVisitStartElapsed
+            chatVisitStartElapsed = null
+            if (pkg != null && entered != null && pkg in studyConfig.chatApps &&
+                studyConfig.chatReopenCooldownEnabled
+            ) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (nowElapsed - entered >= 3_000L) {
+                    lastLeftChatAppElapsed[pkg] = nowElapsed
+                }
             }
         }
         if (pkg == null && !studyConfig.hourlyChatLimitEnabled) return
@@ -136,6 +143,7 @@ class RestrictionManager(
         ) {
             observedPackage = packageName
             observedStartElapsed = SystemClock.elapsedRealtime()
+            if (chatVisitStartElapsed == null) chatVisitStartElapsed = observedStartElapsed
         }
     }
 
@@ -156,6 +164,11 @@ class RestrictionManager(
             SharedPrefsHelper.getSetStudyConfigJson(context, null)
         )
         isFocusSessionActive = SharedPrefsHelper.isFocusSessionActive(context)
+        if (!studyConfig.chatReopenCooldownEnabled) {
+            lastLeftChatAppElapsed.clear()
+        } else {
+            lastLeftChatAppElapsed.keys.retainAll(studyConfig.chatApps)
+        }
         // Clear cached YouTube restriction entries when Study Mode state changes
         alreadyRestrictedApps.keys.removeAll { isYoutubePackage(it) }
         if (checkIdle) stopIfNoUsage.invoke()

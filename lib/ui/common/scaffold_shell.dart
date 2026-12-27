@@ -101,6 +101,8 @@ class _ScaffoldShellState extends State<ScaffoldShell>
   @override
   void dispose() {
     _tabController.dispose();
+    _isBottomNavVisible.dispose();
+    _appBarScrollOffSet.dispose();
     super.dispose();
   }
 

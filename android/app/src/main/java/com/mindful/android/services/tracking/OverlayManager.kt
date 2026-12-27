@@ -27,7 +27,6 @@ import com.mindful.android.services.accessibility.MindfulAccessibilityService.Co
 import com.mindful.android.services.tracking.OverlayBuilder.getAppLabelAndIcon
 import com.mindful.android.utils.AppUtils
 import com.mindful.android.utils.DateTimeUtils
-import com.mindful.android.utils.ThreadUtils
 import com.mindful.android.utils.Utils
 import com.mindful.android.enums.RestrictionType
 
@@ -48,6 +47,20 @@ class OverlayManager(
         context.getSystemService(WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var disposed = false
+    private var activeToast: View? = null
+    private val removeToast = Runnable { detachToast() }
+
+    private fun detachToast() {
+        mainHandler.removeCallbacks(removeToast)
+        val toast = activeToast ?: return
+        activeToast = null
+        toast.animate().cancel()
+        try {
+            windowManager.removeViewImmediate(toast)
+        } catch (e: IllegalArgumentException) {
+            Log.d(TAG, "Toast already detached")
+        }
+    }
 
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action()
@@ -73,6 +86,7 @@ class OverlayManager(
 
     fun dispose() = onMain {
         disposed = true
+        detachToast()
         detachOverlay()
     }
 
@@ -106,6 +120,7 @@ class OverlayManager(
             if (restrictionState.type == RestrictionType.MORNING_ANKI &&
                 !SharedPrefsHelper.isMorningAnkiLockActive(context)
             ) return@onMain
+            detachToast()
             detachOverlay()
             runCatching {
 
@@ -195,11 +210,10 @@ class OverlayManager(
         packageName: String,
         screenTimeUsedInMins: Int,
     ) {
-        ThreadUtils.runOnMainThread {
+        onMain {
+            if (disposed || activeOverlay != null || !haveOverlayPermission(context)) return@onMain
+            detachToast()
             runCatching {
-                // Notify, stop and return if don't have overlay permission
-                if (!haveOverlayPermission(context)) return@runOnMainThread
-
                 // Build view
                 val toastView = OverlayBuilder.buildToastOverlay(
                     context,
@@ -210,24 +224,9 @@ class OverlayManager(
                 Log.d(TAG, "Showing toast overlay for $packageName")
                 windowManager.addView(toastView, toastLayoutParams)
 
-                // Fade-in
-                toastView.animate()
-                    .alpha(1f)
-                    .setDuration(500)
-                    .start()
-
-                // Fade-out and remove after delay
-                Handler(Looper.getMainLooper()).let {
-                    it.postDelayed({
-                        toastView.animate()
-                            .alpha(0f)
-                            .setDuration(500)
-                            .withEndAction {
-                                it.postDelayed({ windowManager.removeView(toastView) }, 100L)
-                            }
-                            .start()
-                    }, 5000)
-                }
+                activeToast = toastView
+                mainHandler.postDelayed(removeToast, 5_500L)
+                toastView.animate().alpha(1f).setDuration(500).start()
             }.getOrElse { e ->
                 Log.e(TAG, "showToastOverlay: Failed to show toast overlay", e)
                 SharedPrefsHelper.insertCrashLogToPrefs(context, e)

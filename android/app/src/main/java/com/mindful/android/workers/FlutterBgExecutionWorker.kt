@@ -6,7 +6,6 @@ import androidx.annotation.UiThread
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.mindful.android.FgMethodCallHandler
-import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.AppConstants
 import com.mindful.android.utils.ThreadUtils
 import io.flutter.FlutterInjector
@@ -18,35 +17,43 @@ import java.util.concurrent.TimeUnit
 
 class FlutterBgExecutionWorker(
     private val context: Context,
-    private val workerParams: WorkerParameters,
+    workerParams: WorkerParameters,
 ) : Worker(context, workerParams) {
     companion object {
-        private const val TAG = "Mindful.FlutterBgExecutionWorker";
+        private const val TAG = "Mindful.FlutterBgExecutionWorker"
         const val FLUTTER_TASK_ID = "com.mindful.android.flutterTaskId"
     }
 
     private var flutterEngine: FlutterEngine? = null
+    private var fgHandler: FgMethodCallHandler? = null
     private val latch = CountDownLatch(1)
+    private val finished = java.util.concurrent.atomic.AtomicBoolean()
+    @Volatile private var successful = false
 
     override fun doWork(): Result {
-        try {
-            workerParams.inputData.getString(FLUTTER_TASK_ID)?.let {
-                Log.d(TAG, "doWork: Starting task{$it} on native side")
-                ThreadUtils.runOnMainThread { startEngineAndExecuteTask(it) }
-
-                // Automatically dispose after 5 minutes if no response from flutter side
-                latch.await(5, TimeUnit.MINUTES)
-
-                Log.d(TAG, "doWork: Task{$it} completed on native side")
+        val taskId = inputData.getString(FLUTTER_TASK_ID) ?: return Result.failure()
+        ThreadUtils.runOnMainThread {
+            if (!finished.get() && !isStopped) {
+                try {
+                    startEngineAndExecuteTask(taskId)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to start background task $taskId", e)
+                    finish(false)
+                }
             }
-            return Result.success()
-        } catch (e: Exception) {
-            SharedPrefsHelper.insertCrashLogToPrefs(context, e)
-            Log.e(TAG, "doWork: Failed to complete work", e)
-            return Result.failure()
+        }
+        return try {
+            if (!latch.await(5, TimeUnit.MINUTES)) {
+                Log.e(TAG, "Timed out waiting for $taskId")
+                finish(false)
+                Result.failure()
+            } else if (successful) Result.success() else Result.failure()
+        } catch (e: InterruptedException) {
+            finish(false)
+            Thread.currentThread().interrupt()
+            Result.failure()
         }
     }
-
 
     /**
      * Starts flutter dart vm in background and execute the task with the give [taskId].
@@ -75,7 +82,7 @@ class FlutterBgExecutionWorker(
                     engine.dartExecutor.binaryMessenger,
                     AppConstants.FLUTTER_METHOD_CHANNEL_FG
                 )
-            val fgHandler = FgMethodCallHandler(context)
+            fgHandler = FgMethodCallHandler(context)
             fgChannel.setMethodCallHandler(fgHandler)
 
 
@@ -84,42 +91,35 @@ class FlutterBgExecutionWorker(
                     engine.dartExecutor.binaryMessenger,
                     AppConstants.FLUTTER_METHOD_CHANNEL_BG
                 )
-            bgChannel.setMethodCallHandler { call, result ->
-                if (call.method == "signalTaskCompleted") {
-                    // If failed with error
-                    val errorMsg: String? = call.arguments as String?
-                    errorMsg?.let {
-                        SharedPrefsHelper.insertCrashLogToPrefs(context, Throwable(it))
-                        Log.d(
-                            TAG,
-                            "startExecution: Received task failure signal on native side: $it"
-                        )
-                    } ?: Log.d(TAG, "startExecution: Received task success signal on native side")
-
-                    // Dispose anyway
-                    fgHandler.dispose()
-                    dispose()
-                    result.success(null)
+            // Dart replies only once all writes and database cleanup have finished.
+            bgChannel.invokeMethod(taskId, null, object : MethodChannel.Result {
+                override fun success(result: Any?) = finish(true)
+                override fun error(code: String, message: String?, details: Any?) {
+                    Log.e(TAG, "Background task $taskId failed ($code)")
+                    finish(false)
                 }
-            }
-
-            // Invoke the task with method name
-            bgChannel.invokeMethod(taskId, null)
+                override fun notImplemented() = finish(false)
+            })
         }
     }
 
-    private fun dispose() {
+    private fun finish(ok: Boolean) {
+        if (!finished.compareAndSet(false, true)) return
+        successful = ok
         ThreadUtils.runOnMainThread {
-            flutterEngine?.destroy();
-            flutterEngine = null
+            try {
+                fgHandler?.dispose()
+            } finally {
+                fgHandler = null
+                flutterEngine?.destroy()
+                flutterEngine = null
+            }
         }
-
         latch.countDown()
-        Log.d(TAG, "dispose: Stopping worker")
     }
 
     override fun onStopped() {
-        dispose()
+        finish(false)
         super.onStopped()
     }
 }

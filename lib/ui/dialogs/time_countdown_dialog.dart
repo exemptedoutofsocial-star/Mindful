@@ -93,6 +93,12 @@ class _LaunchLimitDialogState extends State<_LaunchLimitDialog> {
   }
 
   @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: _timeLeft.inSeconds <= 0,
