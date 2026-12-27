@@ -25,10 +25,15 @@ class OfflineLearningExpiryReceiver : BroadcastReceiver() {
         }
         finish(context)
         if (Utils.isServiceRunning(context, MindfulTrackerService::class.java)) {
-            val connection = SafeServiceConnection(context, MindfulTrackerService::class.java)
+            // ReceiverRestrictedContext cannot bind a service. Refresh the live
+            // tracker even when the expiry alarm woke a sleeping device.
+            val connection = SafeServiceConnection(context.applicationContext, MindfulTrackerService::class.java)
             connection.setOnConnectedCallback { service ->
-                service.refreshStudyConfig()
-                connection.unBindService()
+                try {
+                    service.refreshStudyConfig()
+                } finally {
+                    connection.unBindService()
+                }
             }
             connection.bindService()
         }

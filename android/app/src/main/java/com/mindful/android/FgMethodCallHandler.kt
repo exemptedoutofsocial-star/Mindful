@@ -58,6 +58,7 @@ class FgMethodCallHandler(
 ) : MethodCallHandler {
     private val ankiWorker = Executors.newSingleThreadExecutor()
     private val calendarWorker = Executors.newSingleThreadExecutor()
+    private var pendingAnkiPermission: MethodChannel.Result? = null
     private var pendingCalendarPermission: MethodChannel.Result? = null
     private val youtubeWorker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,6 +77,14 @@ class FgMethodCallHandler(
                 .getOrNull()
             mainHandler.post { if (!disposed) result.success(value) }
         }
+    }
+
+    fun onAnkiPermissionResult() {
+        val result = pendingAnkiPermission ?: return
+        pendingAnkiPermission = null
+        // This channel reports whether Android opened the request. Flutter
+        // reads the actual grant and deck status after this callback.
+        result.success(true)
     }
 
     fun onCalendarPermissionResult() {
@@ -145,6 +154,8 @@ class FgMethodCallHandler(
 
     fun dispose() {
         disposed = true
+        pendingAnkiPermission?.success(false)
+        pendingAnkiPermission = null
         pendingCalendarPermission?.success(false)
         pendingCalendarPermission = null
         calendarWorker.shutdownNow()
@@ -803,7 +814,18 @@ class FgMethodCallHandler(
             }
 
             "requestAnkiPermission" -> {
-                result.success(activity?.let { AnkiHelper.requestAnkiPermission(it) } ?: false)
+                if (disposed || activity == null || pendingAnkiPermission != null ||
+                    pendingCalendarPermission != null
+                ) {
+                    result.success(false)
+                    return
+                }
+                pendingAnkiPermission = result
+                val launch = AnkiHelper.requestAnkiPermission(activity)
+                if (launch != AnkiHelper.PermissionLaunch.DIALOG && pendingAnkiPermission != null) {
+                    pendingAnkiPermission = null
+                    result.success(launch != AnkiHelper.PermissionLaunch.FAILED)
+                }
             }
 
             "getStudyVariantStatuses" -> {
@@ -991,8 +1013,8 @@ class FgMethodCallHandler(
             "requestCalendarPermission" -> {
                 when {
                     GoogleCalendarHelper.hasPermission(context) -> result.success(true)
-                    disposed || activity == null || pendingCalendarPermission != null ->
-                        result.success(false)
+                    disposed || activity == null || pendingCalendarPermission != null ||
+                        pendingAnkiPermission != null -> result.success(false)
                     else -> {
                         pendingCalendarPermission = result
                         if (!GoogleCalendarHelper.requestPermission(activity)) {

@@ -105,6 +105,7 @@ class MainActivity : FlutterFragmentActivity() {
             fgMethodCallHandler.onCalendarPermissionResult()
         }
         if (requestCode == com.mindful.android.helpers.device.AnkiHelper.PERMISSION_REQUEST_CODE) {
+            if (::fgMethodCallHandler.isInitialized) fgMethodCallHandler.onAnkiPermissionResult()
             android.util.Log.d(TAG, "Anki runtime permission granted=" +
                 com.mindful.android.helpers.device.AnkiHelper.hasAnkiPermission(this))
         }

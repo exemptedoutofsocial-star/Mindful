@@ -19,6 +19,7 @@ object AnkiHelper {
     private const val TAG = "Mindful.AnkiHelper"
     const val ANKI_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
     const val PERMISSION_REQUEST_CODE = 9041
+    enum class PermissionLaunch { DIALOG, SETTINGS, GRANTED, FAILED }
     private const val PERMISSION_REQUESTED = "ankiPermissionRequested"
     private val DECKS_URI: Uri = Uri.parse("content://com.ichi2.anki.flashcards/decks")
     private val SELECTED_DECK_URI: Uri =
@@ -63,14 +64,14 @@ object AnkiHelper {
      * Triggers Android's runtime permission prompt for AnkiDroid's dangerous
      * `READ_WRITE_DATABASE` permission.
      */
-    fun requestAnkiPermission(activity: Activity): Boolean {
+    fun requestAnkiPermission(activity: Activity): PermissionLaunch {
         if (!isAnkiInstalled(activity)) {
             Log.w(TAG, "requestAnkiPermission: AnkiDroid is not installed")
-            return false
+            return PermissionLaunch.FAILED
         }
         if (hasAnkiPermission(activity)) {
             Log.d(TAG, "requestAnkiPermission: Already granted")
-            return true
+            return PermissionLaunch.GRANTED
         }
         val prefs = activity.getSharedPreferences("ankiPermission", Context.MODE_PRIVATE)
         return try {
@@ -80,15 +81,16 @@ object AnkiHelper {
                 Log.w(TAG, "requestAnkiPermission: Dialog suppressed or permanently denied; opening App Info")
                 activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", activity.packageName, null)))
+                PermissionLaunch.SETTINGS
             } else {
                 Log.d(TAG, "requestAnkiPermission: Requesting runtime database permission")
                 ActivityCompat.requestPermissions(activity, arrayOf(ANKI_PERMISSION), PERMISSION_REQUEST_CODE)
                 prefs.edit().putBoolean(PERMISSION_REQUESTED, true).apply()
+                PermissionLaunch.DIALOG
             }
-            true
         } catch (e: Exception) {
             Log.e(TAG, "requestAnkiPermission: Failed to request permission", e)
-            false
+            PermissionLaunch.FAILED
         }
     }
 

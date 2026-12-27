@@ -2,6 +2,7 @@ package com.mindful.android
 
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.StudyScheduleWindow
+import com.mindful.android.services.accessibility.DeviceFeaturesManager
 import com.mindful.android.services.accessibility.YoutubeChannelEngine
 import com.mindful.android.utils.Utils
 import java.util.Calendar
@@ -75,6 +76,17 @@ class StudyPolicyTest {
         assertTrue(guarded.copy(hourlyChatLimitMins = 11).weakens(guarded))
         assertTrue(guarded.copy(chromeAllowedSites = setOf("example.org")).weakens(guarded))
         assertTrue(guarded.copy(allowedYoutubeHandles = setOf("@extra")).weakens(guarded))
+    }
+
+    @Test
+    fun runtimeGrantPromptIsDistinctFromPermissionSettings() {
+        val controller = "com.android.permissioncontroller"
+        assertTrue(DeviceFeaturesManager.isRuntimeGrantPrompt(
+            controller, "com.android.permissioncontroller.permission.ui.GrantPermissionsActivity", false,
+        ))
+        assertTrue(DeviceFeaturesManager.isRuntimeGrantPrompt(controller, null, true))
+        assertFalse(DeviceFeaturesManager.isRuntimeGrantPrompt(controller, "ManagePermissionsActivity", false))
+        assertFalse(DeviceFeaturesManager.isRuntimeGrantPrompt("com.android.settings", null, true))
     }
 
     @Test

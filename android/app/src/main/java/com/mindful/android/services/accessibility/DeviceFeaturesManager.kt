@@ -48,6 +48,13 @@ class DeviceFeaturesManager(
     }
 
     companion object {
+        internal fun isRuntimeGrantPrompt(
+            packageName: String,
+            className: String?,
+            hasGrantButton: Boolean,
+        ): Boolean = packageName in PERMISSION_CONTROLLER_PACKAGES &&
+            (className?.substringAfterLast('.') == "GrantPermissionsActivity" || hasGrantButton)
+
         private val APP_INFO_DANGEROUS_LABELS = listOf(
             "Force stop",
             "Clear storage",
@@ -273,6 +280,14 @@ class DeviceFeaturesManager(
             // 2. Runtime Permission Controller (Android / Google / HyperOS LBE Security)
             if (packageName in PERMISSION_CONTROLLER_PACKAGES) {
                 if ((adminOn || invincibleRestricting) && hasMindful) {
+                    // A fresh Anki or Calendar request also contains "Don't allow".
+                    // Content updates may omit the activity name, so check the
+                    // controller's grant-dialog button as well.
+                    val hasGrantButton = runCatching {
+                        node.findAccessibilityNodeInfosByViewId("$packageName:id/permission_allow_button")
+                            .any { it.isVisibleToUser }
+                    }.getOrDefault(false)
+                    if (isRuntimeGrantPrompt(packageName, eventClassName, hasGrantButton)) return null
                     val isModifyingExisting = hasText(node, "Don't allow") ||
                         hasText(node, "Deny") ||
                         hasText(node, "Remove permissions") ||
