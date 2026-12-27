@@ -36,6 +36,9 @@ class _MandatorySchedulePromptScreenState
   String _label = 'Study Block';
   int _startTod = 0;
   int _endTod = 0;
+  int _startMs = 0;
+  int _endMs = 0;
+  int _fallbackMs = 0;
   int _remainingSeconds = 0;
   int _startsInMinutes = 0;
   int _autoOfflineInSeconds = 600;
@@ -67,58 +70,72 @@ class _MandatorySchedulePromptScreenState
     return '$m:$s';
   }
 
-  void _startAutoOfflineCountdown() {
-    _autoOfflineTimer?.cancel();
-    if (!_isActive) return;
-    if (_autoOfflineInSeconds <= 0) {
-      _startOffline();
+  // Recalculate from the dated occurrence so sleep and delayed frames cannot
+  // extend the countdown or start an expired window.
+  void _updateClock(int now) {
+    _isActive = now >= _startMs && now < _endMs;
+    _isUpcoming = now < _startMs;
+    _remainingSeconds = ((_endMs - now) / 1000).ceil();
+    _startsInMinutes = ((_startMs - now) / 60000).ceil();
+    _autoOfflineInSeconds = ((_fallbackMs - now) / 1000).ceil();
+  }
+
+  void _tick(Timer timer) {
+    if (!mounted || _starting) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now >= _endMs || (_isUpcoming && now >= _startMs)) {
+      timer.cancel();
+      _loadSchedule();
       return;
     }
-    _autoOfflineTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      if (_starting) return;
-      if (_autoOfflineInSeconds <= 1) {
-        timer.cancel();
-        setState(() => _autoOfflineInSeconds = 0);
-        _startOffline();
-      } else {
-        setState(() => _autoOfflineInSeconds--);
-      }
-    });
+    setState(() => _updateClock(now));
+    if (_isActive && _autoOfflineInSeconds <= 0) {
+      timer.cancel();
+      _startOffline();
+    }
   }
 
   Future<void> _loadSchedule() async {
+    _autoOfflineTimer?.cancel();
     final info =
         await MethodChannelService.instance.getActiveMandatoryStudySchedule();
     if (!mounted) return;
-    final isActive = info['isActive'] == true;
-    final isUpcoming = info['isUpcoming'] == true;
-    if (!isActive && !isUpcoming) {
-      Navigator.of(context).maybePop();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final end = (info['endEpochMs'] as num?)?.toInt() ?? 0;
+    if (end <= now) {
+      setState(() {
+        _isActive = false;
+        _loading = true;
+      });
+      // Let PopScope observe the unlocked state before dismissing the route.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+        final navigator = Navigator.of(context);
+        if (navigator.canPop()) {
+          navigator.maybePop();
+        } else {
+          navigator.pushReplacementNamed(AppRoutes.homePath);
+        }
+      });
       return;
     }
     setState(() {
       _loading = false;
-      _isActive = isActive;
-      _isUpcoming = isUpcoming;
       _id = info['id'] as String? ?? '';
       _label = info['label'] as String? ?? 'Study Block';
       _startTod = (info['startTod'] as num?)?.toInt() ?? 0;
       _endTod = (info['endTod'] as num?)?.toInt() ?? 0;
-      _remainingSeconds = (info['remainingSeconds'] as num?)?.toInt() ?? 0;
-      _startsInMinutes = (info['startsInMinutes'] as num?)?.toInt() ?? 0;
-      _autoOfflineInSeconds =
-          (info['autoOfflineInSeconds'] as num?)?.toInt() ?? 600;
+      _startMs = (info['startEpochMs'] as num).toInt();
+      _endMs = end;
+      _fallbackMs = (info['fallbackEpochMs'] as num).toInt();
+      _updateClock(now);
       _usePomodoro = info['usePomodoro'] as bool? ?? false;
     });
-    _startAutoOfflineCountdown();
+    _autoOfflineTimer = Timer.periodic(const Duration(seconds: 1), _tick);
   }
 
   Future<void> _startOnline() async {
-    if (_starting || _remainingSeconds < 60) return;
+    if (_starting || _loading) return;
     setState(() => _starting = true);
     try {
       final focus = ref.read(focusModeProvider.notifier);
@@ -137,8 +154,21 @@ class _MandatorySchedulePromptScreenState
         return;
       }
 
-      if (_usePomodoro) {
-        final targetMins = (_remainingSeconds / 60).ceil().clamp(1, 720);
+      final latest =
+          await MethodChannelService.instance.getActiveMandatoryStudySchedule();
+      if (!mounted) return;
+      if (latest['id'] != _id || latest['startEpochMs'] != _startMs ||
+          latest['endEpochMs'] != _endMs) {
+        await _loadSchedule();
+        return;
+      }
+      _updateClock(DateTime.now().millisecondsSinceEpoch);
+      if (_remainingSeconds <= 0) {
+        await _loadSchedule();
+        return;
+      }
+      if (_usePomodoro && _remainingSeconds >= 60) {
+        final targetMins = (_remainingSeconds ~/ 60).clamp(1, 720);
         final started = await ref.read(pomodoroProvider.notifier).start(
               focus: focus,
               targetTotalMinutes: targetMins,
@@ -155,6 +185,11 @@ class _MandatorySchedulePromptScreenState
         context.showSnackAlert("Could not start Pomodoro. Starting normal Focus.");
       }
 
+      _updateClock(DateTime.now().millisecondsSinceEpoch);
+      if (_remainingSeconds <= 0) {
+        await _loadSchedule();
+        return;
+      }
       await focus.startNewSession(durationSecs: _remainingSeconds);
       if (!mounted) return;
       MandatorySchedulePromptScreen.dismissedUpcomingKey = null;
@@ -165,7 +200,7 @@ class _MandatorySchedulePromptScreenState
   }
 
   Future<void> _startOffline() async {
-    if (_starting || _remainingSeconds < 60) return;
+    if (_starting || _loading) return;
     setState(() => _starting = true);
     try {
       final cfg = ref.read(studyConfigProvider);
@@ -174,8 +209,14 @@ class _MandatorySchedulePromptScreenState
         durationMinutes: mins,
         allowlist: cfg.offlineLearningAllowlist,
         subject: cfg.activeSubjectTag,
+        scheduleId: _id,
+        scheduleStartMs: _startMs,
       );
       if (!mounted) return;
+      if (res['error'] == 'SCHEDULE_CHANGED') {
+        await _loadSchedule();
+        return;
+      }
       if (res['error'] == 'FOCUS_ACTIVE') {
         Navigator.of(context).pushReplacementNamed(AppRoutes.activeSessionPath);
         return;
@@ -195,8 +236,8 @@ class _MandatorySchedulePromptScreenState
     final cs = Theme.of(context).colorScheme;
     final cfg = ref.watch(studyConfigProvider);
     final pomo = ref.watch(pomodoroProvider);
-    final remainingMins = (_remainingSeconds / 60).ceil().clamp(1, 720);
-    final fittedPomo = pomo.fitForWindowMinutes(remainingMins);
+    final remainingMins = (_remainingSeconds / 60).ceil().clamp(1, 1500);
+    final fittedPomo = pomo.fitForWindowMinutes(_remainingSeconds ~/ 60);
     final onlineNotifBlocked = _usePomodoro
         ? cfg.blockNotificationShadeInPomodoro
         : cfg.blockNotificationShadeInFocus;
@@ -451,7 +492,7 @@ class _MandatorySchedulePromptScreenState
                               : () {
                                   MandatorySchedulePromptScreen
                                           .dismissedUpcomingKey =
-                                      '$_id:$_startTod:${DateTime.now().day}';
+                                      '$_id:$_startMs';
                                   Navigator.of(context).maybePop();
                                 },
                           child: Text(

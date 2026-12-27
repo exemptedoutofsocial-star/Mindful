@@ -99,8 +99,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
       if (!isActive && isUpcoming) {
         final id = info['id'] as String? ?? '';
-        final startTod = (info['startTod'] as num?)?.toInt() ?? 0;
-        final key = '$id:$startTod:${DateTime.now().day}';
+        final startMs = (info['startEpochMs'] as num?)?.toInt() ?? 0;
+        final key = '$id:$startMs';
         if (MandatorySchedulePromptScreen.dismissedUpcomingKey == key) return;
       }
 

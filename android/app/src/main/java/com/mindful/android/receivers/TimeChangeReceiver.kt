@@ -40,6 +40,7 @@ class TimeChangeReceiver : BroadcastReceiver() {
                 // Reschedule midnight reset and morning planner alarms
                 AlarmTasksSchedulingHelper.scheduleMidnightResetTask(context, false)
                 AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
+                AlarmTasksSchedulingHelper.scheduleFixedStudySchedules(context)
                 // The current app may now be outside its chat/active-period window.
                 // Re-evaluate immediately instead of waiting for the old deadline.
                 if (Utils.isServiceRunning(context, MindfulTrackerService::class.java)) {

@@ -23,6 +23,7 @@ import java.util.TimeZone
 object GoogleCalendarHelper {
     private const val TAG = "Mindful.GoogleCalendar"
     private const val GOOGLE_CALENDAR_PACKAGE = "com.google.android.calendar"
+    private const val TASK_DESCRIPTION = "Synced from Mindful Daily To-Do"
     const val REQUEST_CODE_CALENDAR = 7104
 
     data class CalendarInfo(
@@ -53,61 +54,42 @@ object GoogleCalendarHelper {
         }.getOrDefault(false)
     }
 
-    /** Picks the best writable calendar, strongly preferring the primary Google Calendar account. */
-    fun findBestCalendar(context: Context): CalendarInfo? {
+    /** Never fall back to a shared, hidden or unrelated device calendar. */
+    private fun findBestCalendar(context: Context): CalendarInfo? {
         if (!hasPermission(context)) return null
         val projection = arrayOf(
             CalendarContract.Calendars._ID,
             CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
             CalendarContract.Calendars.ACCOUNT_NAME,
-            CalendarContract.Calendars.ACCOUNT_TYPE,
             CalendarContract.Calendars.IS_PRIMARY,
-            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
         )
         val selection = "${CalendarContract.Calendars.VISIBLE} = 1 AND " +
+            "${CalendarContract.Calendars.SYNC_EVENTS} = 1 AND " +
+            "${CalendarContract.Calendars.ACCOUNT_TYPE} = ? AND " +
             "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
-        val selectionArgs = arrayOf(
-            CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString()
-        )
-        var best: CalendarInfo? = null
-        var bestScore = -1
-        runCatching {
+        val args = arrayOf("com.google", CalendarContract.Calendars.CAL_ACCESS_OWNER.toString())
+        return runCatching {
             context.contentResolver.query(
-                CalendarContract.Calendars.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                null,
+                CalendarContract.Calendars.CONTENT_URI, projection, selection, args,
+                "${CalendarContract.Calendars._ID} ASC",
             )?.use { cursor ->
-                val idIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars._ID)
-                val nameIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
-                val acctIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.ACCOUNT_NAME)
-                val typeIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.ACCOUNT_TYPE)
-                val primaryIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.IS_PRIMARY)
-
                 while (cursor.moveToNext()) {
-                    val acctType = cursor.getString(typeIdx).orEmpty()
-                    val isPrimary = cursor.getInt(primaryIdx) == 1
-                    val score = when {
-                        acctType == "com.google" && isPrimary -> 100
-                        acctType == "com.google" -> 80
-                        isPrimary -> 50
-                        else -> 10
-                    }
-                    if (score > bestScore) {
-                        bestScore = score
-                        best = CalendarInfo(
-                            id = cursor.getLong(idIdx),
-                            displayName = cursor.getString(nameIdx).orEmpty().ifBlank { "Calendar" },
-                            accountName = cursor.getString(acctIdx).orEmpty(),
-                            accountType = acctType,
-                        )
-                    }
+                    if (cursor.getInt(3) != 1) continue
+                    return@use CalendarInfo(
+                        id = cursor.getLong(0),
+                        displayName = cursor.getString(1).orEmpty().ifBlank { "Calendar" },
+                        accountName = cursor.getString(2).orEmpty(),
+                        accountType = "com.google",
+                    )
                 }
+                null
             }
-        }.onFailure { Log.w(TAG, "Failed to query calendars", it) }
-        return best
+        }.onFailure { Log.w(TAG, "Failed to query calendars", it) }.getOrNull()
     }
+
+    // Provider IDs can be reused after account removal or a provider reset.
+    private val linkedEventSelection = "${CalendarContract.Events._ID} = ? AND " +
+        "${CalendarContract.Events.CALENDAR_ID} = ? AND ${CalendarContract.Events.DESCRIPTION} = ?"
 
     fun getStatusMap(context: Context): Map<String, Any> {
         val granted = hasPermission(context)
@@ -128,7 +110,6 @@ object GoogleCalendarHelper {
         title: String,
         startMs: Long,
         durationMinutes: Int,
-        description: String = "Synced from Mindful Daily To-Do",
     ): Long? {
         if (!hasPermission(context) || title.isBlank() || startMs <= 0L) return null
         val safeDuration = durationMinutes.coerceIn(5, 720)
@@ -136,22 +117,23 @@ object GoogleCalendarHelper {
         val tzId = TimeZone.getDefault().id
         val values = ContentValues().apply {
             put(CalendarContract.Events.TITLE, title.trim())
-            put(CalendarContract.Events.DESCRIPTION, description)
+            put(CalendarContract.Events.DESCRIPTION, TASK_DESCRIPTION)
             put(CalendarContract.Events.DTSTART, startMs)
             put(CalendarContract.Events.DTEND, endMs)
             put(CalendarContract.Events.EVENT_TIMEZONE, tzId)
         }
 
-        // Update existing linked event when valid
-        if (existingEventId != null && existingEventId > 0L) {
-            val updated = runCatching {
-                val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, existingEventId)
-                context.contentResolver.update(uri, values, null, null)
-            }.getOrDefault(0)
-            if (updated > 0) return existingEventId
+        val cal = findBestCalendar(context) ?: return null
+        if (existingEventId != null) {
+            val args = arrayOf(existingEventId.toString(), cal.id.toString(), TASK_DESCRIPTION)
+            return runCatching {
+                val count = context.contentResolver.update(
+                    CalendarContract.Events.CONTENT_URI, values, linkedEventSelection, args,
+                )
+                existingEventId.takeIf { count == 1 }
+            }.onFailure { Log.w(TAG, "Failed to update linked event", it) }.getOrNull()
         }
 
-        val cal = findBestCalendar(context) ?: return null
         values.put(CalendarContract.Events.CALENDAR_ID, cal.id)
         return runCatching {
             val uri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
@@ -171,15 +153,18 @@ object GoogleCalendarHelper {
 
     fun deleteEvent(context: Context, eventId: Long): Boolean {
         if (!hasPermission(context) || eventId <= 0L) return false
+        val cal = findBestCalendar(context) ?: return false
+        val args = arrayOf(eventId.toString(), cal.id.toString(), TASK_DESCRIPTION)
         return runCatching {
-            val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId)
-            context.contentResolver.delete(uri, null, null) > 0
+            context.contentResolver.delete(
+                CalendarContract.Events.CONTENT_URI, linkedEventSelection, args,
+            ) == 1
         }.onFailure { Log.w(TAG, "Failed to delete calendar event $eventId", it) }.getOrDefault(false)
     }
 
     /** Pulls upcoming events (today through [daysAhead] days) from synced calendars. */
-    fun getUpcomingEvents(context: Context, daysAhead: Int = 7): List<Map<String, Any>> {
-        if (!hasPermission(context)) return emptyList()
+    fun getUpcomingEvents(context: Context, daysAhead: Int = 7): List<Map<String, Any>>? {
+        val cal = findBestCalendar(context) ?: return null
         val startCal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
@@ -187,7 +172,8 @@ object GoogleCalendarHelper {
             set(Calendar.MILLISECOND, 0)
         }
         val startMs = startCal.timeInMillis
-        val endMs = startMs + daysAhead.coerceIn(1, 30) * 86_400_000L
+        startCal.add(Calendar.DAY_OF_YEAR, daysAhead.coerceIn(1, 30))
+        val endMs = startCal.timeInMillis
 
         val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
         ContentUris.appendId(builder, startMs)
@@ -200,15 +186,19 @@ object GoogleCalendarHelper {
             CalendarContract.Instances.END,
             CalendarContract.Instances.ALL_DAY,
             CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+            CalendarContract.Events.RRULE,
+            CalendarContract.Events.RDATE,
         )
         val out = mutableListOf<Map<String, Any>>()
-        val seenIds = mutableSetOf<Long>()
-        runCatching {
+        val seen = mutableSetOf<Pair<Long, Long>>()
+        return runCatching {
             context.contentResolver.query(
                 builder.build(),
                 projection,
-                null,
-                null,
+                "${CalendarContract.Instances.CALENDAR_ID} = ? AND " +
+                    "${CalendarContract.Events.DELETED} = 0 AND " +
+                    "(${CalendarContract.Events.STATUS} IS NULL OR ${CalendarContract.Events.STATUS} != ?)",
+                arrayOf(cal.id.toString(), CalendarContract.Events.STATUS_CANCELED.toString()),
                 "${CalendarContract.Instances.BEGIN} ASC",
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.EVENT_ID)
@@ -218,17 +208,22 @@ object GoogleCalendarHelper {
                 val allDayIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ALL_DAY)
                 val calIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_DISPLAY_NAME)
 
+                val ruleIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events.RRULE)
+                val datesIdx = cursor.getColumnIndexOrThrow(CalendarContract.Events.RDATE)
                 while (cursor.moveToNext() && out.size < 40) {
                     val eventId = cursor.getLong(idIdx)
                     val title = cursor.getString(titleIdx)?.trim().orEmpty()
-                    if (title.isEmpty() || !seenIds.add(eventId)) continue
                     val begin = cursor.getLong(beginIdx)
+                    if (title.isEmpty() || !seen.add(eventId to begin)) continue
+                    val recurring = !cursor.getString(ruleIdx).isNullOrBlank() ||
+                        !cursor.getString(datesIdx).isNullOrBlank()
                     val end = cursor.getLong(endIdx)
                     val durMins = ((end - begin) / 60_000L).toInt().coerceIn(5, 720)
                     out.add(
                         mapOf(
                             "eventId" to eventId,
                             "title" to title,
+                            "recurring" to recurring,
                             "startMs" to begin,
                             "endMs" to end,
                             "durationMinutes" to durMins,
@@ -237,9 +232,9 @@ object GoogleCalendarHelper {
                         )
                     )
                 }
+                out
             }
-        }.onFailure { Log.w(TAG, "Failed to read upcoming calendar events", it) }
-        return out
+        }.onFailure { Log.w(TAG, "Failed to read upcoming calendar events", it) }.getOrNull()
     }
 
     /** Opens an existing or pre-filled new event inside Google Calendar (works without permission too!). */

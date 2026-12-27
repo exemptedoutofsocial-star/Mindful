@@ -454,208 +454,189 @@ final dailyTodosProvider =
 
 class DailyTodosNotifier extends StateNotifier<List<DailyTodoItem>> {
   final Ref _ref;
-  late final Future<void> _ready;
   Future<void> _pending = Future.value();
+
   DailyTodosNotifier(this._ref) : super([]) {
-    _ready = load();
+    _pending = _readTodos();
   }
 
-  Future<void> load() async {
+  Future<void> _readTodos() async {
     final raw = await MethodChannelService.instance.getDailyTodosJson();
     if (mounted) state = DailyTodoItem.listFromJsonString(raw);
   }
 
-  Future<bool> _mutate(List<DailyTodoItem> Function(List<DailyTodoItem>) change) {
-    final operation = _pending.then((_) async {
-      await _ready;
-      if (!mounted) return false;
-      final next = change(state);
-      final saved = await MethodChannelService.instance.saveDailyTodosJson(
-        jsonEncode(next.map((e) => e.toJson()).toList()),
-      );
-      if (saved && mounted) state = next;
-      return saved;
-    });
-    // Keep the queue usable if an individual method-channel operation fails.
-    _pending = operation.then<void>((_) {}, onError: (Object error, StackTrace stackTrace) {});
+  // Serialize reads and side effects too. Each tap must see the last saved task.
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final operation = _pending.then((_) => action());
+    _pending = operation.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
+    );
     return operation;
   }
 
-  Future<bool> addTask(
+  Future<void> load() => _enqueue(_readTodos);
+
+  Future<bool> _save(List<DailyTodoItem> next) async {
+    final saved = await MethodChannelService.instance.saveDailyTodosJson(
+      jsonEncode(next.map((e) => e.toJson()).toList()),
+    );
+    if (saved && mounted) state = next;
+    return saved;
+  }
+
+  Future<bool> addTask(String title) async =>
+      await addTimedTask(title, syncToCalendar: false) != null;
+
+  Future<DailyTodoItem?> addTimedTask(
     String title, {
     int? dueEpochMs,
     int durationMinutes = 30,
     bool syncToCalendar = true,
-  }) async {
-    final trimmed = title.trim();
-    if (trimmed.isEmpty) return false;
-    final safeDuration = durationMinutes.clamp(5, 720).toInt();
-    int? eventId;
-    if (dueEpochMs != null && dueEpochMs > 0 && syncToCalendar) {
-      final status = await MethodChannelService.instance.getCalendarStatus();
-      if (status['hasPermission'] == true && status['hasCalendar'] == true) {
-        eventId = await MethodChannelService.instance.upsertCalendarEvent(
-          title: trimmed,
-          startMs: dueEpochMs,
-          durationMinutes: safeDuration,
-        );
-      }
-    }
-    return _mutate((tasks) {
-      final now = DateTime.now();
-      var id = now.microsecondsSinceEpoch.toString();
-      while (tasks.any((task) => task.id == id)) {
-        id = '${id}_';
-      }
-      return [
-        DailyTodoItem(
+  }) =>
+      _enqueue(() async {
+        final trimmed = title.trim();
+        if (!mounted || trimmed.isEmpty) return null;
+        final now = DateTime.now();
+        var id = now.microsecondsSinceEpoch.toString();
+        while (state.any((task) => task.id == id)) {
+          id = '${id}_';
+        }
+        final task = DailyTodoItem(
           id: id,
           title: trimmed,
           createdAtMs: now.millisecondsSinceEpoch,
           dueEpochMs: dueEpochMs,
-          durationMinutes: safeDuration,
-          calendarEventId: eventId,
-        ),
-        ...tasks,
-      ];
-    });
-  }
+          durationMinutes: durationMinutes.clamp(5, 720).toInt(),
+        );
+        if (!await _save([task, ...state])) return null;
+        return syncToCalendar ? await _linkTask(task) : task;
+      });
 
-  Future<bool> scheduleTask(
+  Future<DailyTodoItem?> scheduleTask(
     String id, {
     required int dueEpochMs,
     int durationMinutes = 30,
     bool syncToCalendar = true,
-  }) async {
-    await _ready;
-    if (!mounted) return false;
-    final idx = state.indexWhere((t) => t.id == id);
-    if (idx == -1) return false;
-    final current = state[idx];
-    final safeDuration = durationMinutes.clamp(5, 720).toInt();
-    int? eventId = current.calendarEventId;
-    if (syncToCalendar && dueEpochMs > 0) {
-      final status = await MethodChannelService.instance.getCalendarStatus();
-      if (status['hasPermission'] == true && status['hasCalendar'] == true) {
-        eventId = await MethodChannelService.instance.upsertCalendarEvent(
-              eventId: eventId,
-              title: current.title,
-              startMs: dueEpochMs,
-              durationMinutes: safeDuration,
-            ) ??
-            eventId;
-      }
-    }
-    return _mutate(
-      (tasks) => tasks
-          .map((t) => t.id == id
-              ? t.copyWith(
-                  dueEpochMs: dueEpochMs,
-                  durationMinutes: safeDuration,
-                  calendarEventId: eventId,
-                )
-              : t)
-          .toList(),
+  }) =>
+      _enqueue(() async {
+        if (!mounted || dueEpochMs <= 0) return null;
+        final current = state.where((t) => t.id == id).firstOrNull;
+        // A second tap may have been queued while the first was linking.
+        if (current == null || current.fromCalendar) return null;
+        if (current.calendarEventId != null) return current;
+        final task = current.copyWith(
+          dueEpochMs: dueEpochMs,
+          durationMinutes: durationMinutes.clamp(5, 720).toInt(),
+        );
+        if (!await _replace(task)) return null;
+        return syncToCalendar ? await _linkTask(task) : task;
+      });
+
+  Future<bool> _replace(DailyTodoItem task) =>
+      _save([for (final t in state) t.id == task.id ? task : t]);
+
+  Future<DailyTodoItem> _linkTask(DailyTodoItem task) async {
+    final due = task.dueEpochMs;
+    if (!mounted || due == null || due <= 0) return task;
+    final service = MethodChannelService.instance;
+    final eventId = await service.upsertCalendarEvent(
+      title: task.title,
+      startMs: due,
+      durationMinutes: task.durationMinutes,
     );
+    if (eventId == null || eventId <= 0) return task;
+    final linked = task.copyWith(calendarEventId: eventId);
+    if (mounted && await _replace(linked)) return linked;
+    // Only roll back the event just inserted for this local task.
+    await service.deleteCalendarEvent(eventId);
+    return task;
   }
 
   /// Imports/updates upcoming events (next 7 days) from the device's synced Google Calendar.
-  Future<int> syncFromGoogleCalendar({int daysAhead = 7}) async {
-    await _ready;
-    if (!mounted) return 0;
-    final status = await MethodChannelService.instance.getCalendarStatus();
-    if (status['hasPermission'] != true) return -1;
-    final events = await MethodChannelService.instance
-        .getUpcomingCalendarEvents(daysAhead: daysAhead);
-    if (!mounted || events.isEmpty) return 0;
-
-    int importedOrUpdated = 0;
-    final saved = await _mutate((tasks) {
-      final next = List<DailyTodoItem>.from(tasks);
-      for (final e in events) {
-        final eventId = (e['eventId'] as num?)?.toInt();
-        final title = (e['title'] as String? ?? '').trim();
-        final startMs = (e['startMs'] as num?)?.toInt() ?? 0;
-        final durMins =
-            ((e['durationMinutes'] as num?)?.toInt() ?? 30).clamp(5, 720).toInt();
-        if (eventId == null || eventId <= 0 || title.isEmpty || startMs <= 0) {
-          continue;
-        }
-        final existingIdx =
-            next.indexWhere((t) => t.calendarEventId == eventId);
-        if (existingIdx != -1) {
-          final existing = next[existingIdx];
-          if (existing.title != title ||
-              existing.dueEpochMs != startMs ||
-              existing.durationMinutes != durMins) {
-            next[existingIdx] = existing.copyWith(
-              title: title,
-              dueEpochMs: startMs,
-              durationMinutes: durMins,
+  Future<int> syncFromGoogleCalendar({int daysAhead = 7}) =>
+      _enqueue(() async {
+        if (!mounted) return -1;
+        final events = await MethodChannelService.instance
+            .getUpcomingCalendarEvents(daysAhead: daysAhead);
+        if (!mounted || events == null) return -1;
+        var importedOrUpdated = 0;
+        final next = List<DailyTodoItem>.from(state);
+        for (final e in events) {
+          final eventId = (e['eventId'] as num?)?.toInt();
+          final title = (e['title'] as String? ?? '').trim();
+          final startMs = (e['startMs'] as num?)?.toInt() ?? 0;
+          final durMins =
+              ((e['durationMinutes'] as num?)?.toInt() ?? 30).clamp(5, 720).toInt();
+          if (eventId == null || eventId <= 0 || title.isEmpty || startMs <= 0) {
+            continue;
+          }
+          // Recurring instances share an event ID but have independent completion.
+          final recurring = e['recurring'] == true;
+          final existingIdx = next.indexWhere((t) =>
+              t.calendarEventId == eventId &&
+              (!recurring || t.dueEpochMs == startMs));
+          if (existingIdx != -1) {
+            final existing = next[existingIdx];
+            if (existing.title != title ||
+                existing.dueEpochMs != startMs ||
+                existing.durationMinutes != durMins) {
+              next[existingIdx] = existing.copyWith(
+                title: title,
+                dueEpochMs: startMs,
+                durationMinutes: durMins,
+              );
+              importedOrUpdated++;
+            }
+          } else {
+            next.add(
+              DailyTodoItem(
+                id: recurring ? 'cal_${eventId}_$startMs' : 'cal_$eventId',
+                title: title,
+                createdAtMs: DateTime.now().millisecondsSinceEpoch,
+                dueEpochMs: startMs,
+                durationMinutes: durMins,
+                calendarEventId: eventId,
+                fromCalendar: true,
+              ),
             );
             importedOrUpdated++;
           }
-        } else {
-          next.add(
-            DailyTodoItem(
-              id: 'cal_$eventId',
-              title: title,
-              createdAtMs: DateTime.now().millisecondsSinceEpoch,
-              dueEpochMs: startMs,
-              durationMinutes: durMins,
-              calendarEventId: eventId,
-              fromCalendar: true,
-            ),
-          );
-          importedOrUpdated++;
         }
-      }
-      return next;
-    });
-    return saved ? importedOrUpdated : 0;
-  }
+        if (importedOrUpdated == 0) return 0;
+        return await _save(next) ? importedOrUpdated : -1;
+      });
 
-  Future<bool> toggleTask(String id) async {
-    await _ready;
-    if (!mounted) return false;
-    final targetIndex = state.indexWhere((t) => t.id == id);
-    if (targetIndex == -1) return false;
-    final prev = state[targetIndex];
-    final nowDone = !prev.isDone;
-    final todayKey = StudyProgress.dateKeyOf(DateTime.now());
-    final dateKey = nowDone ? todayKey : (prev.completedDateKey ?? todayKey);
+  Future<bool> toggleTask(String id) => _enqueue(() async {
+        if (!mounted) return false;
+        final prev = state.where((t) => t.id == id).firstOrNull;
+        if (prev == null) return false;
+        final nowDone = !prev.isDone;
+        final todayKey = StudyProgress.dateKeyOf(DateTime.now());
+        final saved = await _replace(prev.copyWith(
+          isDone: nowDone,
+          completedDateKey: nowDone ? todayKey : null,
+          clearCompletedDate: !nowDone,
+        ));
+        if (saved && mounted) {
+          await _ref.read(studyProgressProvider.notifier).recordTodoToggled(
+                taskId: id,
+                nowDone: nowDone,
+                dateKey: nowDone ? todayKey : (prev.completedDateKey ?? todayKey),
+              );
+        }
+        return saved;
+      });
 
-    final saved = await _mutate((tasks) => tasks
-        .map((t) => t.id == id
-            ? t.copyWith(
-                isDone: nowDone,
-                completedDateKey: nowDone ? todayKey : null,
-                clearCompletedDate: !nowDone,
-              )
-            : t)
-        .toList());
-    if (saved) {
-      await _ref.read(studyProgressProvider.notifier).recordTodoToggled(
-            taskId: id,
-            nowDone: nowDone,
-            dateKey: dateKey,
-          );
-    }
-    return saved;
-  }
-
-  Future<bool> deleteTask(String id) async {
-    await _ready;
-    final target = state.where((t) => t.id == id).firstOrNull;
-    final deleted = await _mutate((tasks) => tasks.where((t) => t.id != id).toList());
-    if (deleted &&
-        target != null &&
-        !target.fromCalendar &&
-        target.calendarEventId != null &&
-        target.calendarEventId! > 0) {
-      await MethodChannelService.instance
-          .deleteCalendarEvent(target.calendarEventId!);
-    }
-    return deleted;
-  }
+  Future<bool> deleteTask(String id) => _enqueue(() async {
+        if (!mounted) return false;
+        final target = state.where((t) => t.id == id).firstOrNull;
+        if (target == null) return false;
+        final deleted = await _save(state.where((t) => t.id != id).toList());
+        final eventId = target.calendarEventId;
+        if (deleted && !target.fromCalendar && eventId != null && eventId > 0) {
+          await MethodChannelService.instance.deleteCalendarEvent(eventId);
+        }
+        return deleted;
+      });
 }

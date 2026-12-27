@@ -214,14 +214,17 @@ jobs:
             exit 1
           done
 
-      - name: Verify Kotlin release compilation
+      - name: Build debug APK for validation
+        run: flutter build apk --debug --no-pub --build-number=$((120 + GITHUB_RUN_NUMBER))
+
+      - name: Verify Kotlin compilation and study policy tests
         working-directory: android
         env:
           KEYSTORE_FILE: ${{ steps.debug-signing.outputs.keystore_path }}
           STORE_PASSWORD: android
           KEY_ALIAS: androiddebugkey
           KEY_PASSWORD: android
-        run: ./gradlew :app:compileReleaseKotlin --no-daemon
+        run: ./gradlew :app:compileReleaseKotlin :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
 
       - name: Verify APK signature and version
         env:

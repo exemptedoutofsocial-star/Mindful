@@ -99,6 +99,11 @@ class MainActivity : FlutterFragmentActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == com.mindful.android.helpers.device.GoogleCalendarHelper.REQUEST_CODE_CALENDAR &&
+            ::fgMethodCallHandler.isInitialized
+        ) {
+            fgMethodCallHandler.onCalendarPermissionResult()
+        }
         if (requestCode == com.mindful.android.helpers.device.AnkiHelper.PERMISSION_REQUEST_CODE) {
             android.util.Log.d(TAG, "Anki runtime permission granted=" +
                 com.mindful.android.helpers.device.AnkiHelper.hasAnkiPermission(this))

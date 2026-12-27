@@ -12,6 +12,7 @@ import com.mindful.android.helpers.AlarmTasksSchedulingHelper
 import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.models.StudyConfig
+import com.mindful.android.models.StudyOccurrence
 import com.mindful.android.models.StudyScheduleWindow
 import com.mindful.android.utils.AppUtils
 
@@ -48,27 +49,17 @@ class StudyScheduleReceiver : BroadcastReceiver() {
             AppUtils.launchActivitySafely(context, launchIntent)
         }
 
-        fun autoOfflineRemainingSeconds(window: StudyScheduleWindow, nowMs: Long = System.currentTimeMillis()): Int {
-            val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
-            val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
-            val isoDay = if (calDow == java.util.Calendar.SUNDAY) 7 else calDow - 1
-            val prevIsoDay = if (isoDay == 1) 7 else isoDay - 1
-            val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-            val elapsed = window.elapsedMinutesSinceStartAt(isoDay, prevIsoDay, minuteOfDay)
-            if (elapsed < 0) return -1
-            val secsElapsed = elapsed * 60 + cal.get(java.util.Calendar.SECOND)
-            return ((StudyScheduleWindow.AUTO_OFFLINE_DELAY_MINUTES * 60) - secsElapsed).coerceAtLeast(0)
-        }
-
         private fun startOfflineVaultForWindow(
             context: Context,
             cfg: StudyConfig,
-            window: StudyScheduleWindow,
-            remainingMins: Int,
+            occurrence: StudyOccurrence,
             launchUi: Boolean,
         ) {
-            val durationMs = remainingMins.coerceIn(1, 720) * 60_000L
-            val endWall = System.currentTimeMillis() + durationMs
+            val window = occurrence.window
+            val endWall = occurrence.endMs
+            val durationMs = endWall - System.currentTimeMillis()
+            if (durationMs <= 0L) return
+            val remainingMins = ((durationMs + 59_999L) / 60_000L).toInt()
             val endElapsed = android.os.SystemClock.elapsedRealtime() + durationMs
             SharedPrefsHelper.clearOfflineEmergencyPause(context)
             SharedPrefsHelper.setOfflineLearningLockout(
@@ -76,7 +67,7 @@ class StudyScheduleReceiver : BroadcastReceiver() {
                 endWallMs = endWall,
                 endElapsedMs = endElapsed,
                 allowlist = cfg.offlineLearningAllowlist - AppConstants.PLAY_STORE_PACKAGE,
-                durationMinutes = remainingMins.coerceIn(1, 720),
+                durationMinutes = remainingMins,
                 subject = cfg.activeSubjectTag,
             )
             if (cfg.offlineLearningAutoDnd) {
@@ -127,16 +118,15 @@ class StudyScheduleReceiver : BroadcastReceiver() {
             if (offlineActive || focusActive) return false
 
             val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
-            val activePair = cfg.activeStudyScheduleAt(nowMs)
-            if (activePair != null) {
-                val (window, remainingMins) = activePair
-                if (remainingMins < 1) return false
-                val fallbackSecs = autoOfflineRemainingSeconds(window, nowMs)
-                if (fallbackSecs == 0) {
-                    startOfflineVaultForWindow(context, cfg, window, remainingMins, launchUi)
+            val occurrence = cfg.promptOccurrence(nowMs) ?: return false
+            val window = occurrence.window
+            if (nowMs >= occurrence.startMs) {
+                if (nowMs >= occurrence.endMs) return false
+                if (nowMs >= occurrence.fallbackMs) {
+                    startOfflineVaultForWindow(context, cfg, occurrence, launchUi)
                     return true
                 }
-                val minsToAuto = ((fallbackSecs + 59) / 60).coerceAtLeast(1)
+                val minsToAuto = (occurrence.fallbackMs - nowMs + 59_999L) / 60_000L
                 val styleLabel = if (window.usePomodoro) "Online Pomodoro" else "Online Focus"
                 postNotification(
                     context,
@@ -151,10 +141,8 @@ class StudyScheduleReceiver : BroadcastReceiver() {
             }
 
             if (!includeUpcoming) return false
-            val upcomingPair = cfg.upcomingStudyScheduleAt(nowMs) ?: return false
-            val (window, minsUntil) = upcomingPair
-            val dayBucket = nowMs / 3_600_000L
-            val dedupeKey = "${window.id}:${window.startTod}:$dayBucket"
+            val minsUntil = (occurrence.startMs - nowMs + 59_999L) / 60_000L
+            val dedupeKey = "${window.id}:${occurrence.startMs}"
             if (lastUpcomingNotifiedKey == dedupeKey) return false
             lastUpcomingNotifiedKey = dedupeKey
 

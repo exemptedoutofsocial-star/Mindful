@@ -921,6 +921,13 @@ class StudyContentManager(
      * Uses subdomain matching via [Utils.isHostMatched] and explicitly handles
      * incognito or unreadable URLs.
      */
+    private var pendingAddressPackage: String? = null
+    private var addressRetryAfter = 0L
+
+    fun resetBrowserAddressRetry() {
+        pendingAddressPackage = null
+    }
+
     fun checkChromeStudyAllowlist(
         extractedUrl: String,
         isIncognito: Boolean,
@@ -928,19 +935,24 @@ class StudyContentManager(
         studyConfig: StudyConfig,
         browserPackage: String,
     ): Boolean {
-        if (!studyConfig.chromeStudyAllowlistEnabled || !isFocusActive) return false
-
-        val normalized = extractedUrl.trim().lowercase()
-        val isBlankNewTab = !isIncognito && (
-            normalized.isEmpty() ||
-                normalized.startsWith("chrome://newtab") ||
-                normalized.startsWith("chrome-native://newtab") ||
-                normalized == "about:blank" ||
-                normalized.contains("search google or type") ||
-                normalized.contains("search or type url") ||
-                normalized.contains("search or type web address")
-            )
-        if (isBlankNewTab) return false
+        if (!studyConfig.chromeStudyAllowlistEnabled || !isFocusActive) {
+            resetBrowserAddressRetry()
+            return false
+        }
+        // A real new tab or focused omnibox is filtered out by BrowserManager.
+        // An unreadable page gets one retry during redirects, never a permanent pass.
+        if (!isIncognito && extractedUrl.isBlank() && studyConfig.chromeBlockUnreadableUrl) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (pendingAddressPackage != browserPackage) {
+                pendingAddressPackage = browserPackage
+                addressRetryAfter = now + 450L
+                onMetadataPending(browserPackage)
+                return false
+            }
+            if (now < addressRetryAfter) return false
+        } else {
+            resetBrowserAddressRetry()
+        }
 
         if (isIncognito || extractedUrl.isBlank()) {
             if (isIncognito || studyConfig.chromeBlockUnreadableUrl) {
@@ -966,7 +978,7 @@ class StudyContentManager(
             return false
         }
         // Keep google.com root reachable as the safe new-tab redirect landing page
-        if (host == "google.com" || host == "www.google.com") {
+        if (StudyConfig.isBrowserLandingPage(extractedUrl)) {
             return false
         }
         if (!Utils.isHostMatched(host, studyConfig.chromeAllowedSites)) {

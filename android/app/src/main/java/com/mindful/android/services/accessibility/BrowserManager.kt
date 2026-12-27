@@ -47,7 +47,13 @@ class BrowserManager(
                 node.findAccessibilityNodeInfosByViewId("$packageName:id/url_bar")
                     .any { it.isVisibleToUser && it.isFocused && it.isEditable }
         }.getOrDefault(false)
-        var url = extractBrowserUrl(node, packageName)
+        var url = if (isOmniboxOpen) "" else extractBrowserUrl(node, packageName)
+        // Invalidate delayed lookups as soon as the browser navigates elsewhere.
+        if (!studyConfig.youtubeStudyEnabled || lastYoutubeLookupKey.isNotEmpty() &&
+            YoutubeChannelEngine.extractVideoIdFromUrl(url) != lastYoutubeLookupKey
+        ) {
+            lastYoutubeLookupKey = ""
+        }
         val isBrowserNewTab = !isIncognito && isNewTabPage(node, packageName, url)
 
         // Block Incognito cleanly by switching to a normal tab at google.com (never exit Chrome!)
@@ -64,7 +70,7 @@ class BrowserManager(
             com.mindful.android.helpers.storage.SharedPrefsHelper.isInvincibleModeOn(context) ||
             com.mindful.android.helpers.device.PermissionsHelper.getAndAskAdminPermission(context, false)
         if (isIncognito && protectionActive) {
-            val redirectTarget = resolveSafeRedirectUrl(studyConfig)
+            val redirectTarget = "https://www.google.com/"
             redirectToNormalTab(
                 url = redirectTarget,
                 browserPackage = packageName,
@@ -74,13 +80,13 @@ class BrowserManager(
             return
         }
 
-        // Normal New Tab Page is ALWAYS allowed (including Chrome tablet NTP)
-        if (isBrowserNewTab) return
+        // Draft text is not a navigated page. This applies to all web filters.
+        if (isBrowserNewTab || isOmniboxOpen) {
+            studyContentManager.resetBrowserAddressRetry()
+            return
+        }
 
-        // Chrome Study Allowlist runs BEFORE returning on blank/unreadable URLs
-        // Skip blocking while the user is actively typing in the omnibox suggestions dropdown
-        if (!isOmniboxOpen &&
-            studyContentManager.checkChromeStudyAllowlist(
+        if (studyContentManager.checkChromeStudyAllowlist(
                 extractedUrl = url,
                 isIncognito = isIncognito,
                 isFocusActive = isFocusWorkActive,
@@ -235,9 +241,8 @@ class BrowserManager(
         return runCatching {
             // 1. Window title explicitly marked Incognito (or Private / InPrivate)
             val winTitle = node.window?.title?.toString()?.lowercase().orEmpty()
-            if ((winTitle.contains("incognito") && !winTitle.contains("new incognito")) ||
-                winTitle.contains("inprivate") ||
-                winTitle.contains("private browsing")
+            if (winTitle in setOf("incognito", "inprivate", "private browsing") ||
+                winTitle.endsWith(" - incognito") || winTitle.endsWith(" - inprivate")
             ) {
                 return@runCatching true
             }
@@ -312,14 +317,11 @@ class BrowserManager(
                 "You're in InPrivate",
             )
             phrases.any { phrase ->
-                node.findAccessibilityNodeInfosByText(phrase).any { it.isVisibleToUser }
+                node.findAccessibilityNodeInfosByText(phrase).any {
+                    it.isVisibleToUser && it.viewIdResourceName?.startsWith("$packageName:id/") == true
+                }
             }
         }.getOrDefault(false)
-    }
-
-    private fun resolveSafeRedirectUrl(studyConfig: StudyConfig): String {
-        // User requested redirecting to google.com as a normal new tab
-        return "https://www.google.com/"
     }
 
     private var lastTabRedirectElapsed = -2000L
@@ -335,6 +337,7 @@ class BrowserManager(
         lastTabRedirectElapsed = now
 
         ThreadUtils.runOnMainThread {
+            if (!isPackageForeground(browserPackage)) return@runOnMainThread
             val intent = Intent(Intent.ACTION_VIEW, Utils.validateHttpsProtocol(url).toUri()).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
                 setPackage(browserPackage)
@@ -487,14 +490,6 @@ class BrowserManager(
          */
         private fun extractBrowserUrl(node: AccessibilityNodeInfo, packageName: String): String {
             try {
-                // Return if suggestion box is open for chromium based browsers
-                if (node.findAccessibilityNodeInfosByViewId("$packageName:id/omnibox_suggestions_dropdown")
-                        .isNotEmpty()
-                ) {
-                    return ""
-                }
-
-
                 // Find by input field class
                 if (node.className == "android.widget.EditText") {
                     val txtSequence = node.text
@@ -507,7 +502,7 @@ class BrowserManager(
                 for (id in urlBarNodeIds) {
                     val urlBarNodes = node.findAccessibilityNodeInfosByViewId(packageName + id)
                     if (urlBarNodes.isNotEmpty()) {
-                        val txtSequence = urlBarNodes.first().text
+                        val txtSequence = urlBarNodes.firstOrNull { it.isVisibleToUser }?.text
                         if (!txtSequence.isNullOrBlank()) {
                             return txtSequence.toString()
                         }

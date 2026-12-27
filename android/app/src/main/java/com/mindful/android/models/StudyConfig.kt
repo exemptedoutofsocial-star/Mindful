@@ -4,6 +4,7 @@ import com.mindful.android.AppConstants
 import com.mindful.android.utils.JsonUtils
 import com.mindful.android.utils.Utils
 import org.json.JSONObject
+import java.util.Calendar
 import java.util.Locale
 
 data class StudyConfig(
@@ -116,7 +117,7 @@ data class StudyConfig(
             if (!window.isEnabled || window.startTod == window.endTod) continue
             val startMs = window.nextStartEpochMs(nowMs) ?: continue
             val deltaMs = startMs - nowMs
-            if (deltaMs in 1L..(leadMinutes * 60_000L + 5_000L)) {
+            if (deltaMs in 1L..(leadMinutes * 60_000L)) {
                 val minsUntil = ((deltaMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
                 if (best == null || minsUntil < best.second) {
                     best = window to minsUntil
@@ -124,6 +125,17 @@ data class StudyConfig(
             }
         }
         return best
+    }
+
+    fun promptOccurrence(nowMs: Long): StudyOccurrence? {
+        val active = activeStudyScheduleAt(nowMs)
+        val window = active?.first ?: upcomingStudyScheduleAt(nowMs)?.first ?: return null
+        val start = if (active != null) {
+            window.activeStartEpochMs(nowMs)
+        } else {
+            window.nextStartEpochMs(nowMs)
+        } ?: return null
+        return StudyOccurrence(window, start)
     }
 
     /** Evaluate policy changes natively; the Flutter controls are not a trust boundary. */
@@ -139,8 +151,7 @@ data class StudyConfig(
         }
         val youtubeWeakened = previous.youtubeStudyEnabled && (
             !youtubeStudyEnabled ||
-                (previous.youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST &&
-                    youtubeFilterMode == YOUTUBE_MODE_BLOCKLIST) ||
+                previous.youtubeFilterMode != youtubeFilterMode ||
                 (previous.youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST &&
                     youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST && (
                     !previous.allowedYoutubeChannelIds.containsAll(allowedYoutubeChannelIds) ||
@@ -159,9 +170,8 @@ data class StudyConfig(
             )
         val scheduleWeakened = previous.studySchedules.filter { it.isEnabled }.any { oldW ->
             val match = studySchedules.firstOrNull { it.id == oldW.id && it.isEnabled }
-            match == null ||
-                match.durationMinutes() < oldW.durationMinutes() ||
-                !match.daysOfWeek.containsAll(oldW.daysOfWeek)
+            // A same-length window moved to a later hour drops protected minutes.
+            match == null || !match.covers(oldW)
         }
         return youtubeWeakened ||
             scheduleWeakened ||
@@ -177,6 +187,7 @@ data class StudyConfig(
             (previous.hourlyChatLimitEnabled && (!hourlyChatLimitEnabled ||
                 !chatApps.containsAll(previous.chatApps) ||
                 hourlyChatLimitMins > previous.hourlyChatLimitMins)) ||
+            !previous.offlineLearningAllowlist.containsAll(offlineLearningAllowlist) ||
             (previous.offlineLearningAutoDnd && !offlineLearningAutoDnd) ||
             (previous.offlineBlockRecents && !offlineBlockRecents) ||
             (previous.keepBottomBarBlockedInApps && !keepBottomBarBlockedInApps) ||
@@ -187,11 +198,12 @@ data class StudyConfig(
             (previous.blockNotificationShadeInOffline && !blockNotificationShadeInOffline) ||
             (previous.autostartOnBoot && !autostartOnBoot) ||
             (previous.chatReopenCooldownEnabled && (!chatReopenCooldownEnabled ||
+                !chatApps.containsAll(previous.chatApps) ||
                 chatReopenCooldownMins < previous.chatReopenCooldownMins)) ||
             (previous.morningPlannerEnabled && (!morningPlannerEnabled ||
                 morningPlannerTod != previous.morningPlannerTod)) ||
             (previous.morningAnkiMandatory && (!morningAnkiMandatory ||
-                !morningAnkiAllowlist.containsAll(morningAnkiAllowlist) ||
+                !previous.morningAnkiAllowlist.containsAll(morningAnkiAllowlist) ||
                 ((previous.morningAnkiDeckId > 0 || previous.morningAnkiDeckName.isNotBlank()) &&
                     (morningAnkiDeckId != previous.morningAnkiDeckId ||
                         morningAnkiDeckName != previous.morningAnkiDeckName))))
@@ -248,6 +260,12 @@ data class StudyConfig(
             if (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) return null
             if (uri.userInfo != null) return null
             return uri.host?.let { Utils.normalizeHost(it) }?.takeIf { it.isNotEmpty() }
+        }
+
+        fun isBrowserLandingPage(raw: String): Boolean {
+            val url = raw.trim().lowercase(Locale.ROOT).removeSuffix("/")
+                .removePrefix("https://").removePrefix("http://")
+            return url == "google.com" || url == "www.google.com"
         }
 
         fun enableYoutubeStudyInJson(rawJson: String): String {
@@ -428,6 +446,19 @@ data class StudyConfig(
     }
 }
 
+/** One dated occurrence, shared by the prompt and the automatic fallback. */
+data class StudyOccurrence(val window: StudyScheduleWindow, val startMs: Long) {
+    val endMs = Calendar.getInstance().apply {
+        timeInMillis = startMs
+        if (window.endTod < window.startTod) add(Calendar.DAY_OF_YEAR, 1)
+        set(Calendar.HOUR_OF_DAY, window.endTod / 60)
+        set(Calendar.MINUTE, window.endTod % 60)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val fallbackMs = startMs + StudyScheduleWindow.AUTO_OFFLINE_DELAY_MINUTES * 60_000L
+}
+
 data class StudyScheduleWindow(
     val id: String = "",
     val label: String = "Study Block",
@@ -448,6 +479,16 @@ data class StudyScheduleWindow(
     fun durationMinutes(): Int =
         if (endTod > startTod) endTod - startTod else (1440 - startTod) + endTod
 
+    fun covers(old: StudyScheduleWindow): Boolean {
+        if (!isEnabled || startTod == endTod) return false
+        val offset = (old.startTod - startTod + 1440) % 1440
+        if (offset + old.durationMinutes() > durationMinutes()) return false
+        return old.daysOfWeek.all { day ->
+            val startDay = if (startTod <= old.startTod) day else if (day == 1) 7 else day - 1
+            startDay in daysOfWeek
+        }
+    }
+
     /** Returns remaining minutes if active at `(isoDay, minuteOfDay)`, else `0`. Handles overnight windows. */
     fun remainingMinutesAt(isoDay: Int, prevIsoDay: Int, minuteOfDay: Int): Int {
         if (!isEnabled || startTod == endTod) return 0
@@ -464,11 +505,17 @@ data class StudyScheduleWindow(
         }
     }
 
-    /** Returns minutes elapsed since window start when active, else `-1`. */
-    fun elapsedMinutesSinceStartAt(isoDay: Int, prevIsoDay: Int, minuteOfDay: Int): Int {
-        val rem = remainingMinutesAt(isoDay, prevIsoDay, minuteOfDay)
-        if (rem <= 0) return -1
-        return (durationMinutes() - rem).coerceAtLeast(0)
+    fun activeStartEpochMs(nowMs: Long): Long? {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val day = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 + 1
+        val minute = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        if (remainingMinutesAt(day, if (day == 1) 7 else day - 1, minute) <= 0) return null
+        if (minute < startTod) cal.add(Calendar.DAY_OF_YEAR, -1)
+        cal.set(Calendar.HOUR_OF_DAY, startTod / 60)
+        cal.set(Calendar.MINUTE, startTod % 60)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
     }
 
     /** Returns the next future start epoch ms strictly after `nowMs`, or null if disabled. */
@@ -482,7 +529,7 @@ data class StudyScheduleWindow(
                 add(java.util.Calendar.DAY_OF_YEAR, offset)
                 set(java.util.Calendar.HOUR_OF_DAY, startH)
                 set(java.util.Calendar.MINUTE, startM)
-                set(java.util.Calendar.SECOND, 2)
+                set(java.util.Calendar.SECOND, 0)
                 set(java.util.Calendar.MILLISECOND, 0)
             }
             if (cal.timeInMillis <= nowMs) continue
@@ -504,23 +551,15 @@ data class StudyScheduleWindow(
         leadMinutes: Int = PRE_NOTIFY_MINUTES,
     ): Long? {
         if (!isEnabled || startTod == endTod || daysOfWeek.isEmpty()) return null
-        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
-        val calDow = cal.get(java.util.Calendar.DAY_OF_WEEK)
-        val isoDay = if (calDow == java.util.Calendar.SUNDAY) 7 else calDow - 1
-        val prevIsoDay = if (isoDay == 1) 7 else isoDay - 1
-        val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-        val elapsedMins = elapsedMinutesSinceStartAt(isoDay, prevIsoDay, minuteOfDay)
-        if (elapsedMins in 0 until AUTO_OFFLINE_DELAY_MINUTES &&
-            durationMinutes() > AUTO_OFFLINE_DELAY_MINUTES
-        ) {
-            val minsLeftToFallback = AUTO_OFFLINE_DELAY_MINUTES - elapsedMins
-            val secInMin = cal.get(java.util.Calendar.SECOND)
-            val fallbackMs = nowMs + (minsLeftToFallback * 60_000L) - (secInMin * 1000L) + 2_000L
-            if (fallbackMs > nowMs + 2_000L) return fallbackMs
+        activeStartEpochMs(nowMs)?.let { start ->
+            val occurrence = StudyOccurrence(this, start)
+            if (occurrence.fallbackMs > nowMs && occurrence.fallbackMs < occurrence.endMs) {
+                return occurrence.fallbackMs
+            }
         }
 
         val startMs = nextStartEpochMs(nowMs) ?: return null
         val leadMs = startMs - (leadMinutes * 60_000L)
-        return if (leadMs > nowMs + 5_000L) leadMs else startMs
+        return if (leadMs > nowMs) leadMs else startMs
     }
 }

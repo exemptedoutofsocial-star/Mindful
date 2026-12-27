@@ -144,31 +144,11 @@ object YoutubeChannelEngine {
         val normHandles = targetHandles.map { StudyConfig.normalizeHandle(it) }.filter { it.isNotEmpty() }.toSet()
         if (identity.handles.any { StudyConfig.normalizeHandle(it) in normHandles }) return true
 
-        val compactTargets = buildSet {
-            targetHandles.forEach { add(StudyConfig.compactKey(it)) }
-            targetNames.forEach { add(StudyConfig.compactKey(it)) }
-        }.filter { it.length >= 2 }.toSet()
-
-        val normNames = targetNames.map { StudyConfig.normalizeChannelName(it) }.filter { it.length >= 2 }.toSet()
-
-        for (rawName in identity.channelNames) {
-            val norm = StudyConfig.normalizeChannelName(rawName)
-            val compact = StudyConfig.compactKey(rawName)
-            if (norm in normNames) return true
-            if (compact.length >= 2 && compact in compactTargets) return true
-            if (normNames.any { target ->
-                    target.length >= 4 && (
-                        norm == target ||
-                            norm.startsWith("$target ") ||
-                            norm.startsWith("$target -") ||
-                            norm.startsWith("$target |")
-                        )
-                }
-            ) {
-                return true
-            }
-        }
-        return false
+        // A display name is not a handle. Prefixes and punctuation-stripped
+        // lookalikes must not grant access to a different channel.
+        val names = targetNames.map { StudyConfig.normalizeChannelName(it) }
+            .filter { it.isNotBlank() }.toSet()
+        return identity.channelNames.any { StudyConfig.normalizeChannelName(it) in names }
     }
 
     /**

@@ -490,12 +490,16 @@ class MethodChannelService {
     required int durationMinutes,
     required List<String> allowlist,
     String? subject,
+    String? scheduleId,
+    int? scheduleStartMs,
   }) async {
     final result = await _methodChannel.invokeMapMethod<String, dynamic>(
       'startOfflineLearningLockout',
       {
         'durationMinutes': durationMinutes,
         'allowlistJson': jsonEncode(allowlist),
+        if (scheduleId != null) 'scheduleId': scheduleId,
+        if (scheduleStartMs != null) 'scheduleStartMs': scheduleStartMs,
         if (subject != null && subject.trim().isNotEmpty)
           'subject': subject.trim(),
       },
@@ -644,14 +648,14 @@ class MethodChannelService {
       ) ??
       false;
 
-  Future<List<Map<String, dynamic>>> getUpcomingCalendarEvents({
+  Future<List<Map<String, dynamic>>?> getUpcomingCalendarEvents({
     int daysAhead = 7,
   }) async {
     final raw = await _methodChannel.invokeListMethod<dynamic>(
       'getUpcomingCalendarEvents',
       {'daysAhead': daysAhead},
     );
-    if (raw == null) return const [];
+    if (raw == null) return null;
     return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 

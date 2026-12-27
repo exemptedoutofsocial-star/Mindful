@@ -665,14 +665,25 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
   }
 
   Future<void> _toggleAllowlistApp(String pkg, bool selected) async {
+    if (_isActive) return;
+    if (!selected && !await _canRelaxUnderInvincibleMode(context, ref)) {
+      return;
+    }
+    if (!mounted || _isActive) return;
     final next = selected
         ? _allowlist.where((p) => p != pkg).toList()
         : [..._allowlist.where((p) => p != pkg), pkg];
     setState(() => _allowlist = next);
     final cfg = ref.read(studyConfigProvider);
-    await ref.read(studyConfigProvider.notifier).update(
+    final saved = await ref.read(studyConfigProvider.notifier).update(
           cfg.copyWith(offlineLearningAllowlist: next),
         );
+    if (!saved && mounted && identical(_allowlist, next)) {
+      setState(() {
+        _allowlist = ref.read(studyConfigProvider).offlineLearningAllowlist;
+      });
+      context.showSnackAlert("The app list could not be changed right now.");
+    }
   }
 
   Future<void> _startLockout() async {
@@ -695,15 +706,25 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
     );
     if (chosenSubject == null || !mounted) return;
     final cfg = ref.read(studyConfigProvider);
-    await ref.read(studyConfigProvider.notifier).update(
+    final saved = await ref.read(studyConfigProvider.notifier).update(
           cfg.copyWith(offlineLearningAllowlist: _allowlist),
         );
+    if (!mounted) return;
+    if (!saved) {
+      context.showSnackAlert("Check your allowed apps before starting.");
+      return;
+    }
     final res = await MethodChannelService.instance.startOfflineLearningLockout(
       durationMinutes: _durationMins,
       allowlist: _allowlist,
       subject: chosenSubject,
     );
-    if (res['error'] == 'FOCUS_ACTIVE' && mounted) {
+    if (!mounted) return;
+    if (res['error'] == 'INVINCIBLE') {
+      context.showSnackAlert(context.locale.invincible_mode_snack_alert);
+      return;
+    }
+    if (res['error'] == 'FOCUS_ACTIVE') {
       context.showSnackAlert(
         "Finish your active Focus / Pomodoro session before starting Offline Mode.",
       );
@@ -2696,6 +2717,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   bool _adding = false;
   bool _syncingCalendar = false;
   bool _hasCalendarPerm = false;
+  bool _calendarReady = false;
   String _calendarAccount = '';
   int? _pendingDueMs;
   int _pendingDurationMins = 30;
@@ -2704,10 +2726,13 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
   void initState() {
     super.initState();
     Future.microtask(() async {
+      if (!mounted) return;
       await ref.read(studyProgressProvider.notifier).load();
+      if (!mounted) return;
       await ref.read(dailyTodosProvider.notifier).load();
+      if (!mounted) return;
       await _refreshCalendarStatus();
-      if (widget.autoFocusAdd && mounted) {
+      if (mounted && widget.autoFocusAdd) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _taskFocusNode.requestFocus();
         });
@@ -2727,6 +2752,9 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     if (!mounted) return;
     setState(() {
       _hasCalendarPerm = status['hasPermission'] == true;
+      _calendarReady = _hasCalendarPerm &&
+          status['hasCalendar'] == true &&
+          status['isGoogle'] == true;
       _calendarAccount = (status['accountName'] as String? ?? '').trim();
     });
   }
@@ -2735,9 +2763,11 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     if (_syncingCalendar) return;
     setState(() => _syncingCalendar = true);
     try {
+      await _refreshCalendarStatus();
+      if (!mounted) return;
       if (!_hasCalendarPerm) {
         await MethodChannelService.instance.requestCalendarPermission();
-        await Future.delayed(const Duration(milliseconds: 600));
+        if (!mounted) return;
         await _refreshCalendarStatus();
         if (!mounted) return;
         if (!_hasCalendarPerm) {
@@ -2747,13 +2777,19 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
           return;
         }
       }
+      if (!_calendarReady) {
+        context.showSnackAlert(
+          "Enable sync for a visible primary Google calendar, then try again.",
+        );
+        return;
+      }
       final count = await ref
           .read(dailyTodosProvider.notifier)
           .syncFromGoogleCalendar(daysAhead: 7);
       if (!mounted) return;
       context.showSnackAlert(
         count < 0
-            ? "Calendar permission required."
+            ? "Sync failed. Check Calendar access and try again."
             : count == 0
                 ? "Google Calendar is up to date."
                 : "Synced $count event${count == 1 ? '' : 's'} from Google Calendar.",
@@ -2771,11 +2807,12 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     final base = initialEpochMs != null && initialEpochMs > 0
         ? DateTime.fromMillisecondsSinceEpoch(initialEpochMs)
         : now.add(const Duration(hours: 1));
+    final lastDate = now.add(const Duration(days: 365));
     final date = await showDatePicker(
       context: context,
-      initialDate: base.isBefore(now) ? now : base,
+      initialDate: base.isBefore(now) ? now : (base.isAfter(lastDate) ? lastDate : base),
       firstDate: now.subtract(const Duration(days: 1)),
-      lastDate: now.add(const Duration(days: 365)),
+      lastDate: lastDate,
     );
     if (date == null || !mounted) return null;
     final time = await showTimePicker(
@@ -2826,30 +2863,34 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     if (text.isEmpty || _adding) return;
     _adding = true;
     try {
-      final saved = await ref.read(dailyTodosProvider.notifier).addTask(
+      final dueMs = _pendingDueMs;
+      final duration = _pendingDurationMins;
+      final saved = await ref.read(dailyTodosProvider.notifier).addTimedTask(
             text,
-            dueEpochMs: _pendingDueMs,
-            durationMinutes: _pendingDurationMins,
-            syncToCalendar: _hasCalendarPerm,
+            dueEpochMs: dueMs,
+            durationMinutes: duration,
+            syncToCalendar: _calendarReady,
           );
       if (!mounted) return;
-      if (saved && _taskController.text.trim() == text) {
-        _taskController.clear();
-        if (_pendingDueMs != null) {
-          final dueMs = _pendingDueMs!;
-          final dur = _pendingDurationMins;
-          setState(() {
-            _pendingDueMs = null;
-            _pendingDurationMins = 30;
-          });
-          context.showSnackAlert(
-            _hasCalendarPerm
-                ? "Added & linked to Google Calendar (${_formatShortDue(dueMs)} • ${dur}m)."
-                : "Task added with time (${_formatShortDue(dueMs)}). Connect Calendar to auto-sync.",
-          );
-        }
-      } else if (!saved) {
+      if (saved == null) {
         context.showSnackAlert("Task could not be saved. Please try again.");
+        return;
+      }
+      if (_taskController.text.trim() == text &&
+          _pendingDueMs == dueMs &&
+          _pendingDurationMins == duration) {
+        _taskController.clear();
+        setState(() {
+          _pendingDueMs = null;
+          _pendingDurationMins = 30;
+        });
+      }
+      if (dueMs != null) {
+        context.showSnackAlert(
+          saved.calendarEventId != null
+              ? "Linked to Google Calendar (${_formatShortDue(dueMs)} • ${duration}m)."
+              : "Saved locally (${_formatShortDue(dueMs)}). Tap the calendar icon to link.",
+        );
       }
     } finally {
       _adding = false;
@@ -2894,7 +2935,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                 Icon(
                   FluentIcons.calendar_ltr_20_filled,
                   size: 18,
-                  color: _hasCalendarPerm ? Colors.teal : Colors.grey,
+                  color: _calendarReady ? Colors.teal : Colors.grey,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -2902,18 +2943,20 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       StyledText(
-                        _hasCalendarPerm
+                        _calendarReady
                             ? "Google Calendar linked"
                             : "Link Google Calendar",
                         fontSize: 12.5,
                         fontWeight: FontWeight.bold,
                       ),
                       StyledText(
-                        _hasCalendarPerm
+                        _calendarReady
                             ? (_calendarAccount.isNotEmpty
                                 ? _calendarAccount
                                 : "Timed tasks auto-sync with reminders")
-                            : "Sync timed tasks & upcoming events",
+                            : (_hasCalendarPerm
+                                ? "Enable your primary Google calendar"
+                                : "Sync timed tasks & upcoming events"),
                         fontSize: 11,
                         isSubtitle: true,
                       ),
@@ -2925,7 +2968,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                     visualDensity: VisualDensity.compact,
                   ),
                   icon: Icon(
-                    _hasCalendarPerm
+                    _calendarReady
                         ? FluentIcons.arrow_sync_20_regular
                         : FluentIcons.link_20_regular,
                     size: 15,
@@ -2933,7 +2976,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                   label: Text(
                     _syncingCalendar
                         ? "Syncing..."
-                        : (_hasCalendarPerm ? "Sync" : "Connect"),
+                        : (_calendarReady ? "Sync" : "Connect"),
                     style: const TextStyle(fontSize: 11.5),
                   ),
                   onPressed: _syncingCalendar ? null : _connectOrSyncCalendar,
@@ -3095,14 +3138,20 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                             initialDurationMins: task.durationMinutes,
                           );
                           if (picked == null || !mounted) return;
-                          await notifier.scheduleTask(
+                          final saved = await notifier.scheduleTask(
                             task.id,
                             dueEpochMs: picked.$1,
                             durationMinutes: picked.$2,
-                            syncToCalendar: _hasCalendarPerm,
+                            syncToCalendar: _calendarReady,
                           );
                           if (!context.mounted) return;
-                          if (!_hasCalendarPerm) {
+                          if (saved == null) {
+                            context.showSnackAlert("Task could not be scheduled.");
+                          } else if (saved.calendarEventId != null) {
+                            context.showSnackAlert(
+                              "Linked '${task.title}' to Google Calendar.",
+                            );
+                          } else if (!_calendarReady) {
                             await MethodChannelService.instance
                                 .openInGoogleCalendar(
                               title: task.title,
@@ -3111,7 +3160,7 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
                             );
                           } else {
                             context.showSnackAlert(
-                              "Linked '${task.title}' to Google Calendar.",
+                              "Saved locally. Google Calendar could not be updated.",
                             );
                           }
                         },

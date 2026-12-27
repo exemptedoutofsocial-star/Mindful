@@ -47,6 +47,7 @@ import com.mindful.android.widgets.DailyTodoWidgetProvider
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
+import com.mindful.android.helpers.device.GoogleCalendarHelper
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -56,10 +57,32 @@ class FgMethodCallHandler(
     private val vpnPermLauncher: ActivityResultLauncher<Intent>? = null,
 ) : MethodCallHandler {
     private val ankiWorker = Executors.newSingleThreadExecutor()
+    private val calendarWorker = Executors.newSingleThreadExecutor()
+    private var pendingCalendarPermission: MethodChannel.Result? = null
     private val youtubeWorker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var disposed = false
     private var ankiGateGeneration = 0L
+
+    private fun queryCalendar(result: MethodChannel.Result, query: (Context) -> Any?) {
+        if (disposed) {
+            result.success(null)
+            return
+        }
+        val app = context.applicationContext
+        calendarWorker.execute {
+            val value = runCatching { query(app) }
+                .onFailure { android.util.Log.w("Mindful.Calendar", "Provider unavailable", it) }
+                .getOrNull()
+            mainHandler.post { if (!disposed) result.success(value) }
+        }
+    }
+
+    fun onCalendarPermissionResult() {
+        val result = pendingCalendarPermission ?: return
+        pendingCalendarPermission = null
+        result.success(GoogleCalendarHelper.hasPermission(context))
+    }
 
     private fun <T> queryAnki(result: MethodChannel.Result, query: () -> T, deliver: (T) -> Unit) {
         if (disposed) {
@@ -122,6 +145,9 @@ class FgMethodCallHandler(
 
     fun dispose() {
         disposed = true
+        pendingCalendarPermission?.success(false)
+        pendingCalendarPermission = null
+        calendarWorker.shutdownNow()
         ankiWorker.shutdownNow()
         youtubeWorker.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
@@ -665,23 +691,37 @@ class FgMethodCallHandler(
                     ))
                     return
                 }
-                val durationMinutes = call.argument<Int>("durationMinutes") ?: 30
-                val allowlist = JsonUtils.parseStringSet(
-                    call.argument<String>("allowlistJson") ?: "[]"
-                )
                 val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
-                val chosenSubject = call.argument<String>("subject")?.trim()
-                    ?.takeIf { it.isNotEmpty() } ?: cfg.activeSubjectTag
-                val durationMs = durationMinutes.coerceIn(1, 720) * 60_000L
-                val endWall = System.currentTimeMillis() + durationMs
+                val nowMs = System.currentTimeMillis()
+                val scheduleStart = call.argument<Number>("scheduleStartMs")?.toLong()
+                val scheduled = scheduleStart?.let { cfg.promptOccurrence(nowMs) }
+                if (scheduleStart != null && (scheduled == null || scheduled.startMs != scheduleStart ||
+                        scheduled.window.id != call.argument<String>("scheduleId") || scheduled.endMs <= nowMs)
+                ) {
+                    result.success(mapOf("error" to "SCHEDULE_CHANGED"))
+                    return
+                }
+                val allowlist = scheduled?.let { cfg.offlineLearningAllowlist }
+                    ?: JsonUtils.parseStringSet(call.argument<String>("allowlistJson") ?: "[]")
+                if (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
+                    !cfg.offlineLearningAllowlist.containsAll(allowlist)
+                ) {
+                    result.success(mapOf("error" to "INVINCIBLE"))
+                    return
+                }
+                val chosenSubject = if (scheduled != null) cfg.activeSubjectTag else
+                    call.argument<String>("subject")?.trim()?.takeIf { it.isNotEmpty() } ?: cfg.activeSubjectTag
+                val requestedMinutes = (call.argument<Int>("durationMinutes") ?: 30).coerceIn(1, 720)
+                val endWall = scheduled?.endMs ?: (nowMs + requestedMinutes * 60_000L)
+                val durationMs = endWall - nowMs
                 val endElapsed = SystemClock.elapsedRealtime() + durationMs
                 SharedPrefsHelper.clearOfflineEmergencyPause(context)
                 SharedPrefsHelper.setOfflineLearningLockout(
                     context = context,
                     endWallMs = endWall,
                     endElapsedMs = endElapsed,
-                    allowlist = allowlist,
-                    durationMinutes = durationMinutes.coerceIn(1, 720),
+                    allowlist = allowlist - AppConstants.PLAY_STORE_PACKAGE,
+                    durationMinutes = ((durationMs + 59_999L) / 60_000L).toInt(),
                     subject = chosenSubject,
                 )
                 // Auto-enable DND during Offline Learning to block distracting notifications
@@ -921,64 +961,45 @@ class FgMethodCallHandler(
             "getActiveMandatoryStudySchedule" -> {
                 val nowMs = System.currentTimeMillis()
                 val cfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
-                val active = cfg.activeStudyScheduleAt(nowMs)
-                if (active != null) {
-                    val (window, remainingMins) = active
-                    val autoOfflineSecs = com.mindful.android.receivers.alarm.StudyScheduleReceiver
-                        .autoOfflineRemainingSeconds(window, nowMs)
-                        .coerceAtLeast(0)
-                    result.success(
-                        mapOf(
-                            "isActive" to true,
-                            "isUpcoming" to false,
-                            "id" to window.id,
-                            "label" to window.label,
-                            "mode" to window.mode,
-                            "usePomodoro" to window.usePomodoro,
-                            "startTod" to window.startTod,
-                            "endTod" to window.endTod,
-                            "remainingSeconds" to (remainingMins * 60),
-                            "startsInMinutes" to 0,
-                            "autoOfflineInSeconds" to autoOfflineSecs,
-                        )
-                    )
-                } else {
-                    val upcoming = cfg.upcomingStudyScheduleAt(nowMs)
-                    if (upcoming == null) {
-                        result.success(mapOf("isActive" to false, "isUpcoming" to false))
-                    } else {
-                        val (window, minsUntil) = upcoming
-                        result.success(
-                            mapOf(
-                                "isActive" to false,
-                                "isUpcoming" to true,
-                                "id" to window.id,
-                                "label" to window.label,
-                                "mode" to window.mode,
-                                "usePomodoro" to window.usePomodoro,
-                                "startTod" to window.startTod,
-                                "endTod" to window.endTod,
-                                "remainingSeconds" to (window.durationMinutes() * 60),
-                                "startsInMinutes" to minsUntil,
-                                "autoOfflineInSeconds" to (com.mindful.android.models.StudyScheduleWindow.AUTO_OFFLINE_DELAY_MINUTES * 60),
-                            )
-                        )
-                    }
+                val occurrence = cfg.promptOccurrence(nowMs)
+                if (occurrence == null || occurrence.endMs <= nowMs) {
+                    result.success(mapOf("isActive" to false, "isUpcoming" to false))
+                    return
                 }
-            }
-
-            "getCalendarStatus" -> {
+                val window = occurrence.window
+                val active = nowMs >= occurrence.startMs
                 result.success(
-                    com.mindful.android.helpers.device.GoogleCalendarHelper.getStatusMap(context)
+                    mapOf(
+                        "isActive" to active,
+                        "isUpcoming" to !active,
+                        "id" to window.id,
+                        "label" to window.label,
+                        "mode" to window.mode,
+                        "usePomodoro" to window.usePomodoro,
+                        "startTod" to window.startTod,
+                        "endTod" to window.endTod,
+                        "startEpochMs" to occurrence.startMs,
+                        "endEpochMs" to occurrence.endMs,
+                        "fallbackEpochMs" to occurrence.fallbackMs,
+                        "remainingSeconds" to (occurrence.endMs - nowMs + 999L) / 1000L,
+                    )
                 )
             }
+
+            "getCalendarStatus" -> queryCalendar(result, GoogleCalendarHelper::getStatusMap)
 
             "requestCalendarPermission" -> {
-                result.success(
-                    activity?.let {
-                        com.mindful.android.helpers.device.GoogleCalendarHelper.requestPermission(it)
-                    } ?: false
-                )
+                when {
+                    GoogleCalendarHelper.hasPermission(context) -> result.success(true)
+                    disposed || activity == null || pendingCalendarPermission != null ->
+                        result.success(false)
+                    else -> {
+                        pendingCalendarPermission = result
+                        if (!GoogleCalendarHelper.requestPermission(activity)) {
+                            onCalendarPermissionResult()
+                        }
+                    }
+                }
             }
 
             "upsertCalendarEvent" -> {
@@ -986,34 +1007,19 @@ class FgMethodCallHandler(
                 val title = call.argument<String>("title")?.trim().orEmpty()
                 val startMs = call.argument<Number>("startMs")?.toLong() ?: 0L
                 val durationMinutes = call.argument<Number>("durationMinutes")?.toInt() ?: 30
-                val savedId = com.mindful.android.helpers.device.GoogleCalendarHelper.upsertEvent(
-                    context = context,
-                    existingEventId = eventId,
-                    title = title,
-                    startMs = startMs,
-                    durationMinutes = durationMinutes,
-                )
-                result.success(savedId)
+                queryCalendar(result) { app ->
+                    GoogleCalendarHelper.upsertEvent(app, eventId, title, startMs, durationMinutes)
+                }
             }
 
             "deleteCalendarEvent" -> {
                 val eventId = call.argument<Number>("eventId")?.toLong() ?: -1L
-                result.success(
-                    com.mindful.android.helpers.device.GoogleCalendarHelper.deleteEvent(
-                        context = context,
-                        eventId = eventId,
-                    )
-                )
+                queryCalendar(result) { app -> GoogleCalendarHelper.deleteEvent(app, eventId) }
             }
 
             "getUpcomingCalendarEvents" -> {
                 val daysAhead = call.argument<Number>("daysAhead")?.toInt() ?: 7
-                result.success(
-                    com.mindful.android.helpers.device.GoogleCalendarHelper.getUpcomingEvents(
-                        context = context,
-                        daysAhead = daysAhead,
-                    )
-                )
+                queryCalendar(result) { app -> GoogleCalendarHelper.getUpcomingEvents(app, daysAhead) }
             }
 
             "openInGoogleCalendar" -> {
