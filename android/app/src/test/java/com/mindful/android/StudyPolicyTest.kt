@@ -173,4 +173,15 @@ class StudyPolicyTest {
         }
         assertEquals(1, callbacks)
     }
+
+    @Test
+    fun searchPrefixesAndAmbiguousTitlesDoNotVerifyAnOwner() {
+        val owner = YoutubeChannelEngine.ChannelResult(channelId = "first", name = "Teacher")
+        val other = YoutubeChannelEngine.ChannelResult(channelId = "second", name = "Teacher Extra")
+        val results = listOf("Physics Lesson" to owner, "Physics Lesson" to other)
+        assertNull(YoutubeChannelEngine.matchingOwner(results, "Physics Lesson", ""))
+        assertNull(YoutubeChannelEngine.matchingOwner(results, "Physics", "Teacher"))
+        assertNull(YoutubeChannelEngine.matchingOwner(results, "Physics Lesson", "Teach"))
+        assertEquals(owner, YoutubeChannelEngine.matchingOwner(results, "Physics  LESSON", "Teacher"))
+    }
 }

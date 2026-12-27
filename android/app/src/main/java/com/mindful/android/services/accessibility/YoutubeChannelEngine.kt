@@ -223,7 +223,7 @@ object YoutubeChannelEngine {
                 val seg = uri.pathSegments.firstOrNull().orEmpty()
                 return@runCatching seg.takeIf { VIDEO_ID_REGEX.matches(it) }
             }
-            if (!host.endsWith("youtube.com")) return null
+            if (host != "youtube.com" && !host.endsWith(".youtube.com")) return null
             val vParam = uri.getQueryParameter("v")
             if (!vParam.isNullOrBlank() && VIDEO_ID_REGEX.matches(vParam)) return@runCatching vParam
             val segments = uri.pathSegments
@@ -246,7 +246,7 @@ object YoutubeChannelEngine {
         return runCatching {
             val uri = Uri.parse(withScheme)
             val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return null
-            if (!host.endsWith("youtube.com")) return null
+            if (host != "youtube.com" && !host.endsWith(".youtube.com")) return null
             val segments = uri.pathSegments
             if (segments.isEmpty()) return null
             val first = segments[0]
@@ -356,6 +356,27 @@ object YoutubeChannelEngine {
         return result
     }
 
+    internal fun matchingOwner(
+        videos: List<Pair<String, ChannelResult>>,
+        title: String,
+        artist: String,
+    ): ChannelResult? {
+        val wanted = StudyConfig.normalizeChannelName(title)
+        val owner = StudyConfig.normalizeChannelName(artist)
+        if (wanted.isBlank() && owner.isBlank()) return null
+        // Prefixes and the first search hit are insufficient evidence. If two
+        // creators have the same title, require a unique matching owner.
+        return videos.asSequence()
+            .filter { (name, channel) ->
+                (wanted.isBlank() || StudyConfig.normalizeChannelName(name) == wanted) &&
+                    (owner.isBlank() || StudyConfig.normalizeChannelName(channel.name) == owner)
+            }
+            .map { it.second }
+            .filter { it.channelId.isNotBlank() || it.handle.isNotBlank() || it.name.isNotBlank() }
+            .distinctBy { it.channelId.ifBlank { it.handle.ifBlank { it.name } } }
+            .singleOrNull()
+    }
+
     fun resolveVideoByTitleAndArtist(title: String, artist: String?): ChannelResult? {
         val cleanTitle = title.trim()
         val cleanArtist = artist?.trim().orEmpty()
@@ -373,26 +394,7 @@ object YoutubeChannelEngine {
             collectVideoOwners(root, videos, limit = 12)
             if (videos.isEmpty()) return@runCatching null
 
-            val targetTitle = cleanTitle.lowercase(Locale.ROOT)
-            val targetArtist = cleanArtist.lowercase(Locale.ROOT)
-            val best = videos.maxByOrNull { (vidTitle, owner) ->
-                var score = 0
-                val vt = vidTitle.lowercase(Locale.ROOT)
-                val on = owner.name.lowercase(Locale.ROOT)
-                if (targetTitle.isNotEmpty() && vt == targetTitle) score += 6
-                else if (targetTitle.length >= 6 && (vt.contains(targetTitle) || targetTitle.contains(vt))) score += 4
-                if (targetArtist.isNotEmpty() && on == targetArtist) score += 5
-                else if (targetArtist.length >= 3 && (on.contains(targetArtist) || targetArtist.contains(on))) score += 3
-                score
-            } ?: return@runCatching null
-
-            // Only trust a confident match
-            val vt = best.first.lowercase(Locale.ROOT)
-            val on = best.second.name.lowercase(Locale.ROOT)
-            val titleMatch = targetTitle.length >= 4 && vt.length >= 4 &&
-                (vt.contains(targetTitle.take(18)) || targetTitle.contains(vt.take(18)))
-            val artistMatch = targetArtist.length >= 3 && (on.contains(targetArtist) || targetArtist.contains(on))
-            if (titleMatch || artistMatch) best.second else null
+            matchingOwner(videos, cleanTitle, cleanArtist)
         }.getOrNull()
     }
 

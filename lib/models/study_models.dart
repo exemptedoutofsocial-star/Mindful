@@ -1219,8 +1219,7 @@ class StudyProgress {
       '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
   static String weekKeyOf(DateTime dt) {
-    final monday = DateTime(dt.year, dt.month, dt.day)
-        .subtract(Duration(days: dt.weekday - 1));
+    final monday = DateTime(dt.year, dt.month, dt.day - dt.weekday + 1);
     return dateKeyOf(monday);
   }
 

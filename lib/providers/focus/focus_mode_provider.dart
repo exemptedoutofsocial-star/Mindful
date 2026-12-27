@@ -235,7 +235,9 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
     final request = ++_profileRequest;
     final profile = await _dynamicDao.fetchFocusProfileBySessionType(sessionType);
     if (!mounted || request != _profileRequest || _startingSession ||
-        state.activeSession.value != null) return;
+        state.activeSession.value != null) {
+      return;
+    }
     state = state.copyWith(
       focusMode: state.focusMode.copyWith(sessionType: sessionType),
       focusProfile: profile,
@@ -252,7 +254,9 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   }) async {
     await _ready;
     if (!mounted || state.activeSession.value != null ||
-        _startingSession || _finishingSession) return false;
+        _startingSession || _finishingSession) {
+      return false;
+    }
     _startingSession = true;
     try {
       await _profileEdits;

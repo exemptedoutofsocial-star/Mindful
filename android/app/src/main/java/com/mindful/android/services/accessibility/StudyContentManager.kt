@@ -786,6 +786,28 @@ class StudyContentManager(
         YoutubeChannelEngine.updateTelemetry(effectiveIdentity, verdict)
 
         if (verdict == YoutubeChannelEngine.Verdict.ALLOWED) {
+            if (isBlocklist && effectiveIdentity.channelIds.isEmpty() &&
+                studyConfig.blockedYoutubeChannelIds.isNotEmpty()
+            ) {
+                YoutubeChannelEngine.resolveVideoAsync(
+                    observer = this,
+                    videoId = effectiveIdentity.videoId,
+                    title = title,
+                    artist = effectiveIdentity.channelNames.firstOrNull().orEmpty(),
+                ) { resolved ->
+                    if (resolved == null || !current()) return@resolveVideoAsync
+                    val enriched = effectiveIdentity.enrichedWith(resolved)
+                    val verified = YoutubeChannelEngine.evaluateChannel(enriched, studyConfig)
+                    YoutubeChannelEngine.updateTelemetry(enriched, verified)
+                    if (verified == YoutubeChannelEngine.Verdict.BLOCKED) {
+                        approval = null
+                        onBlocked("YOUTUBE_STUDY", "Channel '${enriched.displayLabel()}' is on your blocked list.")
+                    } else {
+                        rememberApproval()
+                    }
+                }
+                return
+            }
             rememberApproval()
             return
         }
