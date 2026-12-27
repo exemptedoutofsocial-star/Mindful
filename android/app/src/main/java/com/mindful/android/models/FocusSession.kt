@@ -29,6 +29,15 @@ data class FocusSession(
     val distractingApps: Set<String> = emptySet(),
 
     ) {
+    /** Restoration must not start a fresh countdown for an expired session. */
+    fun canResumeAt(nowMs: Long, linkedCycle: PomodoroState? = null): Boolean {
+        if (startTimeMsEpoch <= 0L || durationSecs < 0) return false
+        if (linkedCycle != null) {
+            return linkedCycle.matchesFocusSession(this) && linkedCycle.reconcile(nowMs).isRunning
+        }
+        return durationSecs == 0 || nowMs - startTimeMsEpoch < durationSecs * 1000L
+    }
+
     fun toJson(): String = JSONObject()
         .put("toggleDnd", toggleDnd)
         .put("startTimeMsEpoch", startTimeMsEpoch)

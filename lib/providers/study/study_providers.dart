@@ -242,8 +242,26 @@ class PomodoroNotifier extends StateNotifier<PomodoroState> {
         return true;
       });
 
-  Future<bool> stop() => _enqueue(() async {
-    if (!mounted) return false;
+  Future<bool> stop({
+    required FocusModeNotifier focus,
+    required int cycleStartEpochMs,
+  }) => _enqueue(() async {
+    await focus.ready;
+    if (!mounted || state.cycleStartEpochMs != cycleStartEpochMs ||
+        (state.phase != PomodoroPhase.work && state.phase != PomodoroPhase.breakTime)) {
+      return false;
+    }
+    // A denied stop must leave both clocks and the work block intact.
+    final active = focus.activeSession;
+    if (active != null && state.matchesFocusSession(
+      active.startDateTime.millisecondsSinceEpoch,
+      active.durationSecs,
+    )) {
+      return focus.giveUpOrFinishFocusSession(
+        isTheSessionSuccessful: false,
+        isFiniteSession: true,
+      );
+    }
     state = state.reconcileAt(DateTime.now().millisecondsSinceEpoch).copyWith(
       phase: PomodoroPhase.idle,
       phaseEndEpochMs: 0,

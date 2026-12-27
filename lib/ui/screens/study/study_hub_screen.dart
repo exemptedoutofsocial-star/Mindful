@@ -389,19 +389,10 @@ class _PomodoroTab extends ConsumerWidget {
                               if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) {
                                 return;
                               }
-                              final active = ref.read(focusModeProvider).activeSession.value;
-                              final linked = active != null && pomo.matchesFocusSession(
-                                active.startDateTime.millisecondsSinceEpoch,
-                                active.durationSecs,
+                              final stopped = await notifier.stop(
+                                focus: ref.read(focusModeProvider.notifier),
+                                cycleStartEpochMs: pomo.cycleStartEpochMs,
                               );
-                              // A denied stop must leave both clocks and the work block intact.
-                              final stopped = linked
-                                  ? await ref.read(focusModeProvider.notifier)
-                                      .giveUpOrFinishFocusSession(
-                                        isTheSessionSuccessful: false,
-                                        isFiniteSession: true,
-                                      )
-                                  : await notifier.stop();
                               if (!stopped && context.mounted) {
                                 context.showSnackAlert(
                                   "This session is locked by your study schedule or Invincible Mode.",

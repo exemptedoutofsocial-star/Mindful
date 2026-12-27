@@ -44,6 +44,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   bool _startingSession = false;
   late final Future<void> _ready;
   Future<void> get ready => _ready;
+  FocusSession? get activeSession => mounted ? state.activeSession.value : null;
 
   final Ref _ref;
   int _timerGeneration = 0;
@@ -291,6 +292,13 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
     if (state.activeSession.value == null || _finishingSession) return false;
     _finishingSession = true;
     try {
+      // Capture the linked cycle before native stop can reset its phase.
+      final session = state.activeSession.value!;
+      final pomodoro = PomodoroState.fromJsonString(
+        await MethodChannelService.instance.getPomodoroStateJson(),
+      );
+      if (!mounted || state.activeSession.value?.id != session.id) return false;
+      final stoppedAt = DateTime.now();
       // Ask native policy before changing the persisted session or cancelling its timer.
       final stopped =
           await MethodChannelService.instance.giveUpOrFinishFocusSession(
@@ -301,27 +309,19 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       _timerGeneration++;
       _activeSessionTimer?.cancel();
 
-      final session = state.activeSession.value!;
-      final diffFromNow =
-          max(0, DateTime.now().difference(session.startDateTime).inSeconds);
+      final diffFromNow = max(0, stoppedAt.difference(session.startDateTime).inSeconds);
       var validDuration = isFiniteSession
           ? min(session.durationSecs, diffFromNow)
           : diffFromNow;
-      final pomodoro = PomodoroState.fromJsonString(
-        await MethodChannelService.instance.getPomodoroStateJson(),
-      );
-      if (pomodoro.matchesFocusSession(
+      if (pomodoro.phase != PomodoroPhase.idle && pomodoro.matchesFocusSession(
         session.startDateTime.millisecondsSinceEpoch,
         session.durationSecs,
       )) {
-        // Native stop can reset the phase to idle. Count rounds from the
-        // original cycle start, excluding breaks and partially worked rounds.
-        final elapsed = max(0, (DateTime.now().millisecondsSinceEpoch -
-                pomodoro.cycleStartEpochMs) ~/ 1000);
-        final cycle = (pomodoro.workMinutes + pomodoro.breakMinutes) * 60;
-        final rounds = min(pomodoro.totalRounds,
-            (elapsed + pomodoro.breakMinutes * 60) ~/ cycle);
-        validDuration = rounds * pomodoro.workMinutes * 60;
+        // Drift stores whole seconds. The Focus deadline can be slightly
+        // earlier than the millisecond cycle deadline on the final round.
+        validDuration = isTheSessionSuccessful && diffFromNow >= session.durationSecs
+            ? pomodoro.totalRounds * pomodoro.workMinutes * 60
+            : pomodoro.reconcileAt(stoppedAt.millisecondsSinceEpoch).completedCycleWorkSeconds;
       }
       final updatedSession = session.copyWith(
         state: isTheSessionSuccessful

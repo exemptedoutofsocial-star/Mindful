@@ -23,6 +23,7 @@ import androidx.work.WorkManager
 import com.mindful.android.helpers.AlarmTasksSchedulingHelper
 import com.mindful.android.helpers.device.NotificationHelper
 import com.mindful.android.helpers.storage.SharedPrefsHelper
+import com.mindful.android.services.timer.FocusSessionService
 import com.mindful.android.workers.FlutterBgExecutionWorker
 import com.mindful.android.workers.FlutterBgExecutionWorker.Companion.FLUTTER_TASK_ID
 
@@ -53,6 +54,11 @@ class DeviceBootReceiver : BroadcastReceiver() {
                     AlarmTasksSchedulingHelper.scheduleMidnightResetTask(context, false)
                     AlarmTasksSchedulingHelper.scheduleMorningPlannerIfEnabled(context)
                     AlarmTasksSchedulingHelper.scheduleFixedStudySchedules(context)
+                    val savedFocus = FocusSessionService.savedSession(context)
+                    if (savedFocus == null && (SharedPrefsHelper.isFocusSessionActive(context) ||
+                            SharedPrefsHelper.getSetPomodoroFocusSessionJson(context).isNotBlank())) {
+                        FocusSessionService.clearSavedSession(context)
+                    }
                     com.mindful.android.receivers.alarm.StudyScheduleReceiver.enforceActiveWindow(
                         context,
                         launchUi = true,
@@ -63,8 +69,7 @@ class DeviceBootReceiver : BroadcastReceiver() {
                     )
                     val offlineActive = SharedPrefsHelper.getOfflineLearningEndWallMs(context) > 0L &&
                         SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L
-                    val focusActive = SharedPrefsHelper.isFocusSessionActive(context) ||
-                        SharedPrefsHelper.getSetPomodoroFocusSessionJson(context).isNotBlank()
+                    val focusActive = savedFocus != null
 
                     if (offlineActive) {
                         val remaining = SharedPrefsHelper.getOfflineLearningRemainingMs(context)
@@ -95,11 +100,16 @@ class DeviceBootReceiver : BroadcastReceiver() {
                         runCatching {
                             androidx.core.content.ContextCompat.startForegroundService(
                                 context,
-                                Intent(context, com.mindful.android.services.timer.FocusSessionService::class.java)
-                                    .setAction(com.mindful.android.generics.ServiceBinder.ACTION_START_MINDFUL_SERVICE)
+                                Intent(context, FocusSessionService::class.java)
+                                    .setAction(FocusSessionService.ACTION_RESTORE)
                             )
                         }.onFailure { Log.w(TAG, "Could not restart Focus session service", it) }
-                        if (studyCfg.focusBlackoutLauncherEnabled) {
+                        val cycle = com.mindful.android.models.PomodoroState.fromJson(
+                            SharedPrefsHelper.getSetPomodoroStateJson(context, null)
+                        )
+                        val onBreak = savedFocus != null && cycle != null && cycle.matchesFocusSession(savedFocus) &&
+                            cycle.reconcile(System.currentTimeMillis()).phase == "breakTime"
+                        if (studyCfg.focusBlackoutLauncherEnabled && !onBreak) {
                             val launcherIntent = com.mindful.android.BlackoutLauncherActivity.createIntent(
                                 context,
                                 com.mindful.android.BlackoutLauncherActivity.MODE_FOCUS

@@ -13,6 +13,7 @@ package com.mindful.android.services.timer
 
 import android.app.Service
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
@@ -39,6 +40,36 @@ import java.util.Calendar
 import kotlin.math.max
 
 class FocusSessionService : Service() {
+    companion object {
+        private const val TAG = "Mindful.FocusSessionService"
+        const val ACTION_RESTORE = "com.mindful.android.action.RESTORE_FOCUS"
+
+        fun savedSession(context: Context): FocusSession? {
+            if (!SharedPrefsHelper.isFocusSessionActive(context)) return null
+            val saved = FocusSession(
+                startTimeMsEpoch = SharedPrefsHelper.getFocusSessionStartWallMs(context),
+                durationSecs = SharedPrefsHelper.getFocusSessionDurationSecs(context),
+                distractingApps = SharedPrefsHelper.getFocusSessionDistractingApps(context),
+                toggleDnd = DndWakeLock.FOCUS_MODE in SharedPrefsHelper.getDndClaims(context),
+            )
+            val linked = runCatching {
+                FocusSession.fromJson(SharedPrefsHelper.getSetPomodoroFocusSessionJson(context))
+            }.getOrNull()
+            val cycle = if (linked?.startTimeMsEpoch == saved.startTimeMsEpoch) {
+                PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
+                    ?: return null
+            } else null
+            return saved.takeIf { it.canResumeAt(System.currentTimeMillis(), cycle) }
+        }
+
+        fun clearSavedSession(context: Context) {
+            SharedPrefsHelper.setFocusSessionMeta(context, active = false)
+            SharedPrefsHelper.getSetPomodoroFocusSessionJson(context, "")
+            NotificationHelper.toggleDnd(context, DndWakeLock.FOCUS_MODE, false)
+            MindfulAccessibilityService.isFocusWorkPhaseActive = false
+        }
+    }
+
     private val mBinder = ServiceBinder(this@FocusSessionService)
     private lateinit var mTrackerServiceConn: SafeServiceConnection<MindfulTrackerService>
     private lateinit var mNotificationTimer: NotificationTimer
@@ -94,18 +125,14 @@ class FocusSessionService : Service() {
             }
             return START_STICKY
         }
-        if (intent == null) {
-            val saved = runCatching {
-                FocusSession.fromJson(SharedPrefsHelper.getSetPomodoroFocusSessionJson(this))
-            }.getOrNull()
-            val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
-            if (saved != null && pomodoro != null && pomodoro.matchesFocusSession(saved) &&
-                pomodoro.reconcile(System.currentTimeMillis()).isRunning
-            ) {
+        // Boot and sticky restarts have no Flutter client to deliver the session.
+        if (intent == null || intent.action == ACTION_RESTORE) {
+            if (session != null) return START_STICKY
+            val saved = savedSession(this)
+            if (saved != null) {
                 startFocusSession(saved)
                 return START_STICKY
             }
-            SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, "")
         }
 
         stopSelf()
@@ -130,7 +157,8 @@ class FocusSessionService : Service() {
                 return
             }
             val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(this, null))
-            val linkedPomodoro = pomodoro?.matchesFocusSession(focusSession) == true
+            val linkedPomodoro = pomodoro != null && pomodoro.phase != "idle" &&
+                pomodoro.matchesFocusSession(focusSession)
             val studyCfg = com.mindful.android.models.StudyConfig.fromJson(
                 SharedPrefsHelper.getSetStudyConfigJson(this, null)
             )
@@ -286,8 +314,13 @@ class FocusSessionService : Service() {
             onFinished = { getString(R.string.focus_session_success_notification_info) },
             onDispose = {
                 ThreadUtils.runOnMainThread {
-                    releaseSessionRestrictions()
-                    stopSelf()
+                    // A delayed callback from the previous timer must not
+                    // tear down a newer session on the same bound service.
+                    val active = this@FocusSessionService.session
+                    if (active == null || active.startTimeMsEpoch == session.startTimeMsEpoch) {
+                        releaseSessionRestrictions()
+                        stopSelf()
+                    }
                 }
             },
         )
@@ -357,13 +390,9 @@ class FocusSessionService : Service() {
 
 
     private fun releaseSessionRestrictions() {
-        if (isPomodoroSession) SharedPrefsHelper.getSetPomodoroFocusSessionJson(this, "")
-        SharedPrefsHelper.setFocusSessionMeta(this, active = false)
-        // Also release a persisted claim after process death, even if no session was restored.
-        NotificationHelper.toggleDnd(this, DndWakeLock.FOCUS_MODE, false)
+        clearSavedSession(this)
         session = null
         isPomodoroSession = false
-        MindfulAccessibilityService.isFocusWorkPhaseActive = false
         notifyAccessibilityFloatingTools()
         mTrackerServiceConn.service?.let { tracker ->
             tracker.getRestrictionManager.setFocusSessionActive(false)
@@ -395,7 +424,4 @@ class FocusSessionService : Service() {
         else null
     }
 
-    companion object {
-        private const val TAG = "Mindful.FocusSessionService"
-    }
 }

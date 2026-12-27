@@ -1,6 +1,5 @@
 import 'package:drift/drift.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:mindful/core/database/app_database.dart';
 import 'package:mindful/core/services/crash_log_service.dart';
 import 'package:mindful/core/services/drift_db_service.dart';
@@ -54,14 +53,15 @@ class BgExecutorService {
     await CrashLogService.instance.loadLogsFromNativeToDriftDb();
 
     /// Date yesterday
-    final dateYesterday = dateToday.subtract(1.days);
+    final today = dateToday;
+    final dateYesterday = today.copyWith(day: today.day - 1);
 
     /// ============== Clean older notifications ===============
     final notificationHistoryDays =
         (await uniqueDao.loadNotificationSettings()).notificationHistoryWeeks *
             7;
     await dynamicDao.removeBatchNotificationsBefore(
-      dateYesterday.subtract(notificationHistoryDays.days),
+      dateYesterday.copyWith(day: dateYesterday.day - notificationHistoryDays),
     );
 
     /// ============== Clean older usage and insert fresh ===============
@@ -70,14 +70,14 @@ class BgExecutorService {
     final usageHistoryDays =
         (await uniqueDao.loadMindfulSettings()).usageHistoryWeeks * 7;
     await dynamicDao.removeBatchAppUsagesBefore(
-      dateYesterday.subtract(usageHistoryDays.days),
+      dateYesterday.copyWith(day: dateYesterday.day - usageHistoryDays),
     );
 
     /// Fetch and insert usage for yesterday
     final usages =
         await MethodChannelService.instance.fetchAppsUsageForInterval(
       start: dateYesterday,
-      end: dateToday,
+      end: today,
     );
 
     final usageCompanions = usages.entries

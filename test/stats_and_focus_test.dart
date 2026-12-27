@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mindful/core/database/adapters/time_of_day_adapter.dart';
 import 'package:mindful/core/database/app_database.dart';
@@ -9,6 +10,8 @@ import 'package:mindful/core/extensions/ext_date_time.dart';
 import 'package:mindful/core/services/drift_db_service.dart';
 import 'package:mindful/core/utils/provider_utils.dart';
 import 'package:mindful/models/study_models.dart';
+import 'package:mindful/providers/focus/focus_mode_provider.dart';
+import 'package:mindful/providers/study/study_providers.dart';
 import 'package:mindful/providers/usage/weekly_device_usage_provider.dart';
 
 void main() {
@@ -48,6 +51,66 @@ void main() {
       DriftDbService.instance.driftDb = db;
     });
     tearDown(() => db.close());
+
+    test('linked timers survive rejected stops and app removals, and start only once', () async {
+      const channel = MethodChannel('com.mindful.android.methodchannel.fg');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var cycle = '{}';
+      var allowed = false;
+      var starts = 0;
+      var offline = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'getOfflineLearningStatus':
+            return {'isActive': offline};
+          case 'getPomodoroStateJson':
+            return cycle;
+          case 'savePomodoroStateJson':
+            cycle = call.arguments as String;
+            starts++;
+            return true;
+          case 'setPomodoroBreak':
+            return true;
+          case 'updateFocusSession':
+            return (call.arguments as String).contains('example.chat');
+          case 'giveUpOrFinishFocusSession':
+            if (!allowed) return false;
+            cycle = '{}';
+            return true;
+          default:
+            throw StateError(call.method);
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final focus = container.read(focusModeProvider.notifier);
+      final timer = container.read(pomodoroProvider.notifier);
+      await focus.ready;
+      await focus.insertRemoveDistractingApp('example.chat', true);
+      expect(await timer.start(focus: focus), isFalse);
+      expect(starts, 0);
+      offline = false;
+      expect(await Future.wait([timer.start(focus: focus), timer.start(focus: focus)]),
+          [true, false]);
+      expect(starts, 1);
+      final active = focus.activeSession!;
+      final start = container.read(pomodoroProvider).cycleStartEpochMs;
+      await focus.insertRemoveDistractingApp('example.chat', false);
+      final profile = await db.dynamicRecordsDao.fetchFocusProfileBySessionType(active.type);
+      expect(profile.distractingApps, contains('example.chat'));
+      expect(await timer.stop(focus: focus, cycleStartEpochMs: start), isFalse);
+      expect(focus.activeSession?.id, active.id);
+      expect(container.read(pomodoroProvider).phase, PomodoroPhase.work);
+      allowed = true;
+      expect(await timer.stop(focus: focus, cycleStartEpochMs: start), isTrue);
+      await timer.refreshAfterFocusStop();
+      expect(container.read(pomodoroProvider).phase, PomodoroPhase.idle);
+      expect(focus.activeSession, isNull);
+      final saved = await db.dynamicRecordsDao.fetchFocusSessionById(active.id);
+      expect(saved?.durationSecs, 0);
+      expect(saved?.state, SessionState.failed);
+    });
 
     test('empty usage permissions terminate after one history scan', () async {
       const channel = MethodChannel('com.mindful.android.methodchannel.fg');

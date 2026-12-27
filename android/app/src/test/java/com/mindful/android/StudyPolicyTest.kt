@@ -1,5 +1,7 @@
 package com.mindful.android
 
+import com.mindful.android.models.FocusSession
+import com.mindful.android.models.PomodoroState
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.StudyScheduleWindow
 import com.mindful.android.services.accessibility.DeviceFeaturesManager
@@ -183,5 +185,21 @@ class StudyPolicyTest {
         assertNull(YoutubeChannelEngine.matchingOwner(results, "Physics", "Teacher"))
         assertNull(YoutubeChannelEngine.matchingOwner(results, "Physics Lesson", "Teach"))
         assertEquals(owner, YoutubeChannelEngine.matchingOwner(results, "Physics  LESSON", "Teacher"))
+    }
+
+    @Test
+    fun restoreUsesOriginalDeadlineAndNeverRestartsStoppedOrExpiredCycles() {
+        val session = FocusSession(startTimeMsEpoch = 10_000L, durationSecs = 660)
+        val cycle = PomodoroState(5, 1, 2, 1, "work", 310_000L, 0L, 10_000L)
+        assertTrue(session.canResumeAt(310_000L, cycle))
+        assertEquals("breakTime", cycle.reconcile(310_000L).phase)
+        assertEquals(2, cycle.reconcile(370_000L).currentRound)
+        assertFalse(session.canResumeAt(320_000L, cycle.copy(phase = "idle")))
+        assertFalse(session.canResumeAt(670_000L, cycle))
+        assertFalse(session.canResumeAt(310_000L, cycle.copy(cycleStartEpochMs = 70_000L)))
+        assertTrue(session.canResumeAt(669_999L))
+        assertFalse(session.canResumeAt(670_000L))
+        assertTrue(session.copy(durationSecs = 0).canResumeAt(670_000L))
+        assertFalse(FocusSession().canResumeAt(10_000L))
     }
 }

@@ -349,10 +349,16 @@ class FgMethodCallHandler(
                 val effective = pomodoro?.reconcile(System.currentTimeMillis())
                 val studyCfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
                 val activeMandatory = studyCfg.activeStudyScheduleAt(System.currentTimeMillis())
-                val mandatoryFocusBlockingGiveUp = !successful && activeMandatory != null
-                if (mandatoryFocusBlockingGiveUp ||
+                val sameSession = !SharedPrefsHelper.isFocusSessionActive(context) ||
+                    (SharedPrefsHelper.getFocusSessionStartWallMs(context) == requestedSession.startTimeMsEpoch &&
+                        SharedPrefsHelper.getFocusSessionDurationSecs(context) == requestedSession.durationSecs)
+                val finite = requestedSession.durationSecs > 0
+                val completed = successful && finite && !requestedSession.canResumeAt(System.currentTimeMillis())
+                val stopRestricted = activeMandatory != null ||
                     (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) &&
-                        effective?.isRunning == true)
+                        (finite || effective?.isRunning == true))
+                if (!sameSession || requestedSession.startTimeMsEpoch <= 0L ||
+                    (successful && finite && !completed) || (stopRestricted && !completed)
                 ) {
                     result.success(false)
                     return
@@ -368,7 +374,15 @@ class FgMethodCallHandler(
                 }
                 val service = focusServiceConn.service
                 if (service != null) service.giveUpOrStopFocusSession(successful)
-                else context.stopService(Intent(context, FocusSessionService::class.java))
+                else {
+                    context.stopService(Intent(context, FocusSessionService::class.java))
+                    // A killed service cannot run onDestroy to release its focus claim.
+                    FocusSessionService.clearSavedSession(context)
+                    trackerServiceConn.service?.let { tracker ->
+                        tracker.getRestrictionManager.updateFocusedApps(null)
+                        tracker.getLaunchTrackingManager.reInvokeLastLaunchEvent()
+                    }
+                }
                 // Cancel a pending bind too, otherwise a stopped session may start afterwards.
                 focusServiceConn.unBindService()
                 result.success(true)
