@@ -3,6 +3,7 @@ package com.mindful.android
 import com.mindful.android.models.StudyConfig
 import com.mindful.android.models.StudyScheduleWindow
 import com.mindful.android.services.accessibility.DeviceFeaturesManager
+import com.mindful.android.services.accessibility.StudyContentManager
 import com.mindful.android.services.accessibility.YoutubeChannelEngine
 import com.mindful.android.utils.Utils
 import java.util.Calendar
@@ -127,5 +128,49 @@ class StudyPolicyTest {
         assertEquals(blocked, verdict(YoutubeChannelEngine.ChannelIdentity(handles = setOf("@learner"))))
         assertEquals(blocked, verdict(YoutubeChannelEngine.ChannelIdentity(channelNames = setOf("Learn"))))
         assertEquals(blocked, verdict(YoutubeChannelEngine.ChannelIdentity(channelNames = setOf("Study Maths Extra"))))
+    }
+
+    @Test
+    fun aStoredAllowlistCannotOpenAStudyExceptionInBlocklistMode() {
+        val allowed = config.copy(allowedYoutubeHandles = setOf("@lectures"))
+        assertTrue(allowed.canUseYoutubeStudyShortcut)
+        assertFalse(config.canUseYoutubeStudyShortcut)
+        assertFalse(allowed.copy(youtubeFilterMode = StudyConfig.YOUTUBE_MODE_BLOCKLIST).canUseYoutubeStudyShortcut)
+    }
+
+    @Test
+    fun fullscreenApprovalNeedsTheSameTitleClientSurfaceAndRules() {
+        val approval = StudyContentManager.Approval("youtube", false, "Physics", config, 100L)
+        assertTrue(approval.validFor("youtube", false, "Physics", config, 101L))
+        assertFalse(approval.validFor("youtube", false, null, config, 102L))
+        assertFalse(approval.validFor("youtube", false, "New", config, 102L))
+        assertFalse(approval.validFor("youtube", true, "Physics", config, 102L))
+        assertFalse(approval.validFor("other", false, "Physics", config, 102L))
+        assertFalse(approval.validFor("youtube", false, "Physics", config.copy(youtubeStudyEnabled = true), 102L))
+        assertFalse(approval.validFor("youtube", false, "Physics", config, 99L))
+        assertFalse(approval.validFor("youtube", false, "Physics", config, 1_800_100L))
+    }
+
+    @Test
+    fun mediaCannotOverrideAnUnrelatedVisiblePlayer() {
+        val visible = YoutubeChannelEngine.ChannelIdentity(
+            handles = setOf("@lecture"), videoTitle = "Lesson", videoId = "12345678901",
+        )
+        assertTrue(visible.corroborates(visible.copy(handles = setOf("@LECTURE"))))
+        assertFalse(visible.corroborates(visible.copy(videoTitle = "Next")))
+        assertFalse(visible.corroborates(visible.copy(videoId = "10987654321")))
+        assertFalse(visible.corroborates(visible.copy(handles = setOf("@unrelated"))))
+        assertFalse(YoutubeChannelEngine.ChannelIdentity().corroborates(visible))
+        assertFalse(visible.corroborates(YoutubeChannelEngine.ChannelIdentity()))
+    }
+
+    @Test
+    fun invalidVideoKeyCompletesWithoutNetwork() {
+        var callbacks = 0
+        YoutubeChannelEngine.resolveVideoAsync(observer = this, videoId = "invalid") {
+            callbacks++
+            assertNull(it)
+        }
+        assertEquals(1, callbacks)
     }
 }

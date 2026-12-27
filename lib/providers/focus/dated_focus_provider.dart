@@ -66,6 +66,7 @@ class FocusModeNotifier extends StateNotifier<DatedFocusModel> {
         )
         .seconds;
 
+    if (!mounted) return;
     state = state.copyWith(
       selectedDaysSessions: AsyncData(sessions),
       selectedDaysFocusedTime: todaysFocusedTime,
@@ -77,6 +78,6 @@ class FocusModeNotifier extends StateNotifier<DatedFocusModel> {
     await DriftDbService.instance.driftDb.dynamicRecordsDao
         .updateFocusSessionById(session);
 
-    await refreshTimeline(date: session.startDateTime.dateOnly);
+    if (mounted) await refreshTimeline(date: session.startDateTime.dateOnly);
   }
 }

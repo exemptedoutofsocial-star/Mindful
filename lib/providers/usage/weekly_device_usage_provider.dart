@@ -10,10 +10,8 @@
 
 import 'package:drift/drift.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mindful/core/database/app_database.dart';
-import 'package:mindful/core/extensions/ext_date_time.dart';
 import 'package:mindful/core/services/drift_db_service.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/core/utils/date_time_utils.dart';
@@ -35,15 +33,16 @@ final weeklyDeviceUsageProvider = StateNotifierProvider.family<
 
 class WeeklyDeviceUsageNotifier
     extends StateNotifier<Map<DateTime, UsageModel>> {
+  late final Future<void> initialLoad;
   final DateTimeRange range;
   final Map<String, UsageModel> todaysUsage;
 
   WeeklyDeviceUsageNotifier(this.range, this.todaysUsage)
       : super(generateEmptyWeekUsage(range.start)) {
-    refreshUsage();
+    initialLoad = refreshUsage();
   }
 
-  void refreshUsage() async {
+  Future<void> refreshUsage({bool allowBackfill = true}) async {
     final (haveUsage, cache) = await DriftDbService
         .instance.driftDb.dynamicRecordsDao
         .fetchWeeklyDeviceUsage(weekRange: range);
@@ -60,8 +59,8 @@ class WeeklyDeviceUsageNotifier
     if (!mounted) return;
 
     state = cache;
-    if (!haveUsage && DateTime.now().isBetween(range.start, range.end)) {
-      _populateAppsUsageHistory();
+    if (allowBackfill && !haveUsage && cache.containsKey(dateToday)) {
+      await _populateAppsUsageHistory();
     }
   }
 
@@ -71,15 +70,18 @@ class WeeklyDeviceUsageNotifier
 
     final db = DriftDbService.instance.driftDb;
     List<AppUsageTableCompanion> weeksUsageCompanions = [];
-    final initialDate = dateToday.add(1.days); /// Future today midnight (tomorrow)
+    final today = dateToday;
 
+    // Only request complete calendar days. Today's live data is merged above.
     for (var i = 0; i < 10; i++) {
-      final currentDay = initialDate.subtract(i.days);
+      if (!mounted) return;
+      final currentDay = today.copyWith(day: today.day - i);
+      final previousDay = today.copyWith(day: today.day - i - 1);
 
       /// Fetch usages for the day
       final usages =
           await MethodChannelService.instance.fetchAppsUsageForInterval(
-        start: currentDay.subtract(1.days),
+        start: previousDay,
         end: currentDay,
       );
 
@@ -87,7 +89,7 @@ class WeeklyDeviceUsageNotifier
       final usageCompanions = usages.entries
           .map(
             (entry) => AppUsageTableCompanion(
-              date: Value(currentDay.subtract(1.days)),
+              date: Value(previousDay),
               packageName: Value(entry.key),
               screenTime: Value(entry.value.screenTime),
               mobileData: Value(entry.value.mobileData),
@@ -99,11 +101,15 @@ class WeeklyDeviceUsageNotifier
       weeksUsageCompanions.addAll(usageCompanions);
     }
 
+    if (!mounted || weeksUsageCompanions.isEmpty) return;
     /// Insert all usages to db
-    await db.dynamicRecordsDao.insertBatchAppUsages(weeksUsageCompanions);
+    await db.dynamicRecordsDao.insertBatchAppUsages(
+      weeksUsageCompanions,
+      preserveExisting: true,
+    );
     debugPrint("Successfully populated database with last 10 days usage");
 
-    /// Refresh provider state
-    refreshUsage();
+    // An empty week (including every Monday) must not start another scan.
+    if (mounted) await refreshUsage(allowBackfill: false);
   }
 }

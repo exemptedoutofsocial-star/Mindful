@@ -64,10 +64,8 @@ object DateTimeUtils {
     @Contract(pure = true)
     fun todToTodayCal(totalMinutes: Int): Calendar {
         val cal = Calendar.getInstance()
-        cal[Calendar.HOUR_OF_DAY] = 0
-        cal.add(Calendar.HOUR_OF_DAY, totalMinutes / 60)
-        cal[Calendar.MINUTE] = 0
-        cal.add(Calendar.MINUTE, totalMinutes % 60)
+        cal[Calendar.HOUR_OF_DAY] = totalMinutes / 60
+        cal[Calendar.MINUTE] = totalMinutes % 60
         cal[Calendar.SECOND] = 0
         cal[Calendar.MILLISECOND] = 0
         return cal

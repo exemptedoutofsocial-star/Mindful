@@ -50,7 +50,9 @@ object YoutubeChannelEngine {
     )
 
     private val lookupExecutor = Executors.newFixedThreadPool(2)
-    private val inFlightLookups = ConcurrentHashMap.newKeySet<String>()
+    // One network request per video. Each observer gets its latest callback,
+    // even when Accessibility and MediaSession resolve the same ID together.
+    private val inFlightLookups = mutableMapOf<String, MutableMap<Any, (ChannelResult?) -> Unit>>()
 
     data class ChannelResult(
         val channelId: String = "",
@@ -80,6 +82,32 @@ object YoutubeChannelEngine {
     ) {
         val isEmpty: Boolean
             get() = channelIds.isEmpty() && handles.isEmpty() && channelNames.isEmpty()
+
+        fun enrichedWith(result: ChannelResult): ChannelIdentity = copy(
+            channelIds = result.channelId.takeIf { it.isNotBlank() }?.let { setOf(it) } ?: channelIds,
+            handles = if (result.handle.isNotBlank()) handles + result.handle else handles,
+            channelNames = if (result.name.isNotBlank()) channelNames + result.name else channelNames,
+            source = if (videoId.isNotEmpty()) "YouTube oEmbed" else "YouTube Search",
+        )
+
+        /** Visible ownership takes precedence over stale player metadata. */
+        fun corroborates(media: ChannelIdentity): Boolean {
+            if (media.isEmpty) return false
+            if (videoId.isNotBlank() && media.videoId.isNotBlank() && videoId != media.videoId) return false
+            if (videoTitle.isNotBlank() && media.videoTitle.isNotBlank() &&
+                !videoTitle.equals(media.videoTitle, true)
+            ) return false
+            if (channelIds.isNotEmpty() && media.channelIds.isNotEmpty()) {
+                return channelIds.any { it in media.channelIds }
+            }
+            if (handles.isNotEmpty() && media.handles.isNotEmpty()) {
+                return handles.any { h -> media.handles.any { it.equals(h, true) } }
+            }
+            if (channelNames.isNotEmpty() && media.channelNames.isNotEmpty()) {
+                return channelNames.any { n -> media.channelNames.any { it.equals(n, true) } }
+            }
+            return videoTitle.isNotBlank() && videoTitle.equals(media.videoTitle, true)
+        }
 
         fun displayLabel(): String =
             channelNames.firstOrNull()
@@ -240,6 +268,7 @@ object YoutubeChannelEngine {
     // ==================== ASYNC RESOLUTION HELPERS ====================
 
     fun resolveVideoAsync(
+        observer: Any,
         videoId: String = "",
         title: String = "",
         artist: String = "",
@@ -248,7 +277,7 @@ object YoutubeChannelEngine {
         val cacheKey = when {
             VIDEO_ID_REGEX.matches(videoId) -> "id:$videoId"
             title.isNotBlank() -> "q:${title.lowercase(Locale.ROOT).trim()}|${artist.lowercase(Locale.ROOT).trim()}"
-            else -> return
+            else -> return onResolved(null)
         }
         val cached = videoCache[cacheKey]
         val now = System.currentTimeMillis()
@@ -256,7 +285,14 @@ object YoutubeChannelEngine {
             onResolved(cached.value)
             return
         }
-        if (!inFlightLookups.add(cacheKey)) return
+        synchronized(inFlightLookups) {
+            val listeners = inFlightLookups[cacheKey]
+            if (listeners != null) {
+                listeners[observer] = onResolved
+                return
+            }
+            inFlightLookups[cacheKey] = mutableMapOf(observer to onResolved)
+        }
         lookupExecutor.submit {
             var resolved: ChannelResult? = null
             try {
@@ -271,10 +307,15 @@ object YoutubeChannelEngine {
                     expiresAtMs = System.currentTimeMillis() + if (resolved != null) VIDEO_CACHE_TTL_MS else NEGATIVE_CACHE_TTL_MS,
                 )
             } catch (e: Exception) {
-                Log.d(TAG, "Async YouTube lookup failed for $cacheKey: ${e.message}")
+                Log.d(TAG, "Async YouTube lookup failed: ${e.javaClass.simpleName}")
             } finally {
-                inFlightLookups.remove(cacheKey)
-                runCatching { onResolved(resolved) }
+                val callbacks = synchronized(inFlightLookups) {
+                    inFlightLookups.remove(cacheKey)?.values.orEmpty()
+                }
+                callbacks.forEach { callback ->
+                    runCatching { callback(resolved) }
+                        .onFailure { Log.w(TAG, "Channel result delivery failed", it) }
+                }
             }
         }
     }

@@ -76,6 +76,7 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen> {
     /// maybe first frame is rendering so call it after completion
     WidgetsBinding.instance.addPostFrameCallback(
       (_) async {
+        if (!mounted) return;
         context.showSnackAlert(
           context.locale.active_session_none_warning,
         );
@@ -287,15 +288,15 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen> {
       negativeLabel: context.locale.active_session_dialog_button_keep_pushing,
     );
 
-    if (!confirm) return;
+    if (!confirm || !mounted) return;
 
     final stopped =
         await ref.read(focusModeProvider.notifier).giveUpOrFinishFocusSession(
               isTheSessionSuccessful: !isFinite,
               isFiniteSession: isFinite,
             );
+    if (!mounted) return;
     if (!stopped) {
-      if (!mounted) return;
       context.showSnackAlert(
         "This session is locked by your mandatory study schedule or Invincible Mode.",
       );

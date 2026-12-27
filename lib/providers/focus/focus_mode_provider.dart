@@ -9,7 +9,6 @@
  */
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -26,11 +25,12 @@ import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/core/utils/default_models_utils.dart';
 import 'package:mindful/models/focus_mode_model.dart';
 import 'package:mindful/models/study_models.dart';
+import 'package:mindful/providers/study/study_progress_provider.dart';
 
 /// A Riverpod state notifier provider that manages [FocusModeModel].
 final focusModeProvider =
     StateNotifierProvider<FocusModeNotifier, FocusModeModel>(
-  (ref) => FocusModeNotifier(),
+  (ref) => FocusModeNotifier(ref),
 );
 
 class FocusModeNotifier extends StateNotifier<FocusModeModel>
@@ -45,7 +45,11 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   late final Future<void> _ready;
   Future<void> get ready => _ready;
 
-  FocusModeNotifier()
+  final Ref _ref;
+  int _timerGeneration = 0;
+  Future<void> _profileEdits = Future.value();
+
+  FocusModeNotifier(this._ref)
       : super(FocusModeModel(
           focusMode: defaultFocusModeModel,
           focusProfile: defaultFocusProfileModel,
@@ -65,6 +69,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
         await _dynamicDao.fetchFocusProfileBySessionType(focusMode.sessionType);
     final activeSession = await _dynamicDao.fetchLastActiveFocusSession();
 
+    if (!mounted) return;
     /// update state
     state = state.copyWith(
       focusMode: focusMode,
@@ -74,8 +79,9 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
 
     /// Run after a delay to avoid database deadlock
     await Future.delayed(1.seconds, () {
+      if (!mounted) return;
       /// restart session service if needed
-      if (activeSession != null) {
+      if (activeSession != null && state.activeSession.value?.id == activeSession.id) {
         _startSessionServiceAndTimer(activeSession);
       }
 
@@ -83,13 +89,15 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       _incrementOrResetStreaks(shouldIncrement: false);
     });
 
-    WidgetsBinding.instance.addObserver(this);
+    if (mounted) WidgetsBinding.instance.addObserver(this);
   }
 
   /// Starts a session timer and service for managing focus sessions.
   ///
   /// If the session duration is set to zero, an infinite timer is started.
-  void _startSessionServiceAndTimer(FocusSession session) async {
+  Future<bool> _startSessionServiceAndTimer(FocusSession session, {bool creating = false}) async {
+    if (!mounted || _finishingSession) return false;
+    final generation = ++_timerGeneration;
     _activeSessionTimer?.cancel();
     final isFiniteSession = session.durationSecs > 0;
     final elapsedSeconds =
@@ -97,23 +105,39 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
 
     /// check if it is already completed
     if (isFiniteSession && elapsedSeconds >= session.durationSecs) {
-      giveUpOrFinishFocusSession(
+      return giveUpOrFinishFocusSession(
         isTheSessionSuccessful: true,
         isFiniteSession: isFiniteSession,
       );
-      return;
     }
 
     /// Start service
-    await MethodChannelService.instance.updateFocusSession(
+    final accepted = await MethodChannelService.instance.updateFocusSession(
       session: session,
       profile: state.focusProfile,
     );
 
+    if (!mounted || state.activeSession.value?.id != session.id ||
+        generation != _timerGeneration) {
+      return false;
+    }
+    if (!accepted && creating) {
+      await _dynamicDao.updateFocusSessionById(
+        session.copyWith(state: SessionState.failed, durationSecs: 0),
+      );
+      if (mounted) state = state.removeActiveSession();
+      return false;
+    }
     /// Start timer
     _activeSessionTimer = Timer.periodic(
       1.seconds,
-      (timer) async {
+      (timer) {
+        if (!mounted || generation != _timerGeneration ||
+            state.activeSession.value?.id != session.id) {
+          timer.cancel();
+          return;
+        }
+        if (_finishingSession) return;
         /// Update elapsed time
         state = state.copyWith(
           elapsedTimeSec:
@@ -129,6 +153,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
         }
       },
     );
+    return true;
   }
 
   /// Sets a callback function to be executed when a session completes successfully.
@@ -164,7 +189,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
 
   /// Updates session reflection.
   void updateActiveSessionReflection(String reflection) async {
-    if (state.activeSession.value != null) {
+    if (!_finishingSession && state.activeSession.value != null) {
       state = state.copyWith(
         activeSession: state.activeSession.valueOrNull?.copyWith(
           reflection: reflection,
@@ -178,61 +203,75 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
 
   /// Adds or removes an app from the distracting apps list.
   /// Updates the session service if an active session is present.
-  void insertRemoveDistractingApp(String appPackage, bool shouldInsert) async {
-    state = state.copyWith(
-      focusProfile: state.focusProfile.copyWith(
-        distractingApps: shouldInsert
-            ? [...state.focusProfile.distractingApps, appPackage]
-            : [
-                ...state.focusProfile.distractingApps
-                    .where((e) => e != appPackage)
-              ],
-      ),
-    );
-
-    _updateFocusProfileInDb();
-
-    /// Update service if session is active
-    if (state.activeSession.value != null) {
-      await MethodChannelService.instance.updateFocusSession(
-        session: state.activeSession.value!,
-        profile: state.focusProfile,
+  Future<void> insertRemoveDistractingApp(String appPackage, bool shouldInsert) {
+    final type = state.focusMode.sessionType;
+    final operation = _profileEdits.then((_) async {
+      if (!mounted || state.focusMode.sessionType != type || _finishingSession) return;
+      final apps = state.focusProfile.distractingApps.toSet();
+      final changed = shouldInsert ? apps.add(appPackage) : apps.remove(appPackage);
+      if (!changed) return;
+      final next = state.focusProfile.copyWith(distractingApps: apps.toList());
+      final session = state.activeSession.value;
+      if (session != null) {
+        final accepted = await MethodChannelService.instance.updateFocusSession(
+          session: session,
+          profile: next,
+        );
+        if (!accepted || !mounted || state.activeSession.value?.id != session.id) return;
+      }
+      state = state.copyWith(
+        focusProfile: state.focusProfile.copyWith(distractingApps: apps.toList()),
       );
-    }
+      await _dynamicDao.insertFocusProfileBySessionType(state.focusProfile);
+    });
+    _profileEdits = operation.then<void>((_) {}, onError: (Object e, StackTrace st) {});
+    return operation;
   }
 
-  /// Set session type for current focus session.
+  int _profileRequest = 0;
+
   void setSessionType(SessionType sessionType) async {
+    if (_startingSession || state.activeSession.value != null) return;
+    final request = ++_profileRequest;
+    final profile = await _dynamicDao.fetchFocusProfileBySessionType(sessionType);
+    if (!mounted || request != _profileRequest || _startingSession ||
+        state.activeSession.value != null) return;
     state = state.copyWith(
       focusMode: state.focusMode.copyWith(sessionType: sessionType),
-      focusProfile:
-          await _dynamicDao.fetchFocusProfileBySessionType(sessionType),
+      focusProfile: profile,
     );
 
     /// Update db
     _updateFocusModeInDb();
   }
 
-  /// Starts a new focus session, either finite or infinite, and saves it to the database.
-  ///
-  /// Returns a [FocusSession] object representing the newly started session.
-  Future<void> startNewSession({int? durationSecs}) async {
+  /// Reserve the start before persisting a linked Pomodoro cycle.
+  Future<bool> startNewSession({
+    int? durationSecs,
+    Future<bool> Function()? prepare,
+  }) async {
     await _ready;
-    if (!mounted || state.activeSession.value != null || _startingSession) return;
+    if (!mounted || state.activeSession.value != null ||
+        _startingSession || _finishingSession) return false;
     _startingSession = true;
     try {
+      await _profileEdits;
+      final status = await MethodChannelService.instance.getOfflineLearningStatus();
+      if (!mounted || status['isActive'] == true) return false;
+      if (prepare != null && !await prepare()) return false;
       /// Insert session to database
       final session = await _dynamicDao.insertFocusSession(
         type: state.focusMode.sessionType,
         durationSecs: durationSecs ?? state.focusProfile.sessionDuration,
       );
 
+      if (!mounted) return false;
       /// Update state and start service and timer
       state = state.copyWith(
         activeSession: session,
         elapsedTimeSec: 0,
       );
-      _startSessionServiceAndTimer(session);
+      return await _startSessionServiceAndTimer(session, creating: true);
     } finally {
       _startingSession = false;
     }
@@ -244,7 +283,6 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
   Future<bool> giveUpOrFinishFocusSession({
     required bool isTheSessionSuccessful,
     required bool isFiniteSession,
-    int? completedWorkSeconds,
   }) async {
     if (state.activeSession.value == null || _finishingSession) return false;
     _finishingSession = true;
@@ -253,8 +291,10 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       final stopped =
           await MethodChannelService.instance.giveUpOrFinishFocusSession(
         isTheSessionSuccessful: isTheSessionSuccessful,
+        session: state.activeSession.value!,
       );
-      if (!stopped || state.activeSession.value == null) return false;
+      if (!stopped || !mounted || state.activeSession.value == null) return false;
+      _timerGeneration++;
       _activeSessionTimer?.cancel();
 
       final session = state.activeSession.value!;
@@ -266,15 +306,17 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       final pomodoro = PomodoroState.fromJsonString(
         await MethodChannelService.instance.getPomodoroStateJson(),
       );
-      if (completedWorkSeconds != null) {
-        validDuration = completedWorkSeconds;
-      } else if (pomodoro.matchesFocusSession(
+      if (pomodoro.matchesFocusSession(
         session.startDateTime.millisecondsSinceEpoch,
         session.durationSecs,
       )) {
+        // Native stop can reset the phase to idle. Count rounds from the
+        // original cycle start, excluding breaks and partially worked rounds.
+        final elapsed = max(0, (DateTime.now().millisecondsSinceEpoch -
+                pomodoro.cycleStartEpochMs) ~/ 1000);
         final cycle = (pomodoro.workMinutes + pomodoro.breakMinutes) * 60;
         final rounds = min(pomodoro.totalRounds,
-            (diffFromNow + pomodoro.breakMinutes * 60) ~/ cycle);
+            (elapsed + pomodoro.breakMinutes * 60) ~/ cycle);
         validDuration = rounds * pomodoro.workMinutes * 60;
       }
       final updatedSession = session.copyWith(
@@ -285,14 +327,33 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
       );
       await _dynamicDao.updateFocusSessionById(updatedSession);
 
-      state = state.removeActiveSession();
       final completedMinutes = validDuration ~/ 60;
+      if (mounted && completedMinutes > 0) {
+        try {
+          final progress = _ref.read(studyProgressProvider.notifier);
+          final cfg = StudyConfig.fromJsonString(
+            await MethodChannelService.instance.getStudyConfigJson(),
+          );
+          final saved = await progress.recordSubjectFocusMinutes(
+            cfg.activeSubjectTag.trim().isEmpty
+                ? cfg.availableSubjects.first
+                : cfg.activeSubjectTag,
+            completedMinutes,
+            sessionStart: session.startDateTime,
+            awardBonusXp: isTheSessionSuccessful,
+          );
+          if (!saved) debugPrint('Study progress changed repeatedly during focus save.');
+        } catch (error) {
+          debugPrint('Could not save study progress: ${error.runtimeType}');
+        }
+      }
+      if (!mounted) return true;
+      state = state.removeActiveSession();
       if (isTheSessionSuccessful) {
-        _incrementOrResetStreaks();
-        _recordFocusProgress(completedMinutes, awardBonusXp: true);
+        if (completedMinutes > 0) {
+          _incrementOrResetStreaks(activityDay: session.startDateTime.dateOnly);
+        }
         _sessionSuccessCallback?.call();
-      } else if (completedMinutes >= 1) {
-        _recordFocusProgress(completedMinutes, awardBonusXp: false);
       }
       return true;
     } finally {
@@ -300,66 +361,20 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
     }
   }
 
-  Future<void> _recordFocusProgress(
-    int completedMinutes, {
-    required bool awardBonusXp,
-  }) async {
-    try {
-      final cfgRaw = await MethodChannelService.instance.getStudyConfigJson();
-      final cfg = StudyConfig.fromJsonString(cfgRaw);
-      final raw = await MethodChannelService.instance.getStudyProgressJson();
-      final now = DateTime.now();
-      final todayKey = StudyProgress.dateKeyOf(now);
-      final base = StudyProgress.fromJsonString(raw);
-      final next = awardBonusXp
-          ? base.withCompassionateActivity(now)
-          : base;
-      final subjectMap = Map<String, int>.from(next.subjectFocusMinutes);
-      final dailyFocusMap = Map<String, int>.from(next.dailyFocusMinutes);
-      final dailySubjectMap = next.dailySubjectMinutes.map(
-        (k, v) => MapEntry(k, Map<String, int>.from(v)),
-      );
-      if (completedMinutes > 0) {
-        final key = cfg.activeSubjectTag.trim().isNotEmpty
-            ? cfg.activeSubjectTag.trim()
-            : cfg.availableSubjects.first;
-        subjectMap[key] = (subjectMap[key] ?? 0) + completedMinutes;
-        dailyFocusMap[todayKey] =
-            (dailyFocusMap[todayKey] ?? 0) + completedMinutes;
-        final todaySubjects =
-            dailySubjectMap.putIfAbsent(todayKey, () => <String, int>{});
-        todaySubjects[key] = (todaySubjects[key] ?? 0) + completedMinutes;
-      }
-      final updated = next
-          .copyWith(
-            xpTotal: awardBonusXp ? next.xpTotal + 25 : next.xpTotal,
-            subjectFocusMinutes: subjectMap,
-            dailyFocusMinutes: dailyFocusMap,
-            dailySubjectMinutes: dailySubjectMap,
-          )
-          .withUnlockedRewards();
-      await MethodChannelService.instance
-          .saveStudyProgressJson(jsonEncode(updated.toJson()));
-    } catch (_) {}
-  }
-
   /// Updates the user's streak count in the database.
   /// Increments the streak if it hasn’t been updated today or resets if there is a gap day.
-  void _incrementOrResetStreaks({bool shouldIncrement = true}) async {
+  void _incrementOrResetStreaks({bool shouldIncrement = true, DateTime? activityDay}) {
     /// If streak is already updated then return
-    final today = DateTime.now().dateOnly;
+    final today = activityDay ?? DateTime.now().dateOnly;
     final lastUpdatedDay = state.focusMode.lastTimeStreakUpdated.dateOnly;
 
     /// Return if already updated today
-    if (lastUpdatedDay == today) return;
+    if (!lastUpdatedDay.isBefore(today)) return;
 
     /// Reset if have gap in streak
     final oldStreak = state.focusMode.currentStreak;
-    final newStreak = shouldIncrement
-        ? oldStreak + 1
-        : today.difference(lastUpdatedDay).inDays > 1
-            ? 0
-            : oldStreak;
+    final consecutive = lastUpdatedDay == today.copyWith(day: today.day - 1);
+    final newStreak = (consecutive ? oldStreak : 0) + (shouldIncrement ? 1 : 0);
 
     state = state.copyWith(
       focusMode: state.focusMode.copyWith(
@@ -397,7 +412,7 @@ class FocusModeNotifier extends StateNotifier<FocusModeModel>
 
     /// Synchronize timer if resumed after pause or not
     if (appState == AppLifecycleState.resumed &&
-        _isAppPaused &&
+        _isAppPaused && !_startingSession && !_finishingSession &&
         state.activeSession.value != null) {
       _isAppPaused = false;
       _startSessionServiceAndTimer(state.activeSession.value!);

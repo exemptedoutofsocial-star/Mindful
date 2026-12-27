@@ -138,11 +138,8 @@ class FocusSessionService : Service() {
             warnedFiveMin = false
             warnedOneMin = false
             lastDriftPulseElapsedMins = 0
-            if (focusSession.distractingApps.isEmpty() && !linkedPomodoro && !studyCfg.focusBlackoutLauncherEnabled) {
-                stopSelf()
-                return
-            }
-
+            // Timed focus, DND and mandatory schedules still need a running
+            // session when the selected profile has no distracting apps.
             session = focusSession
             isPomodoroSession = linkedPomodoro
             SharedPrefsHelper.setFocusSessionMeta(
@@ -208,7 +205,7 @@ class FocusSessionService : Service() {
             session.durationSecs.toLong()
         } else {
             val cal = DateTimeUtils.todToTodayCal(0)
-            cal.add(Calendar.HOUR, 24)
+            cal.add(Calendar.DAY_OF_MONTH, 1)
             cal.timeInMillis / 1000L
         }
 
@@ -303,10 +300,10 @@ class FocusSessionService : Service() {
             startFocusSession(session)
             return true
         }
-        if (isPomodoroSession && (session.startTimeMsEpoch != current.startTimeMsEpoch ||
+        if (session.startTimeMsEpoch != current.startTimeMsEpoch ||
                 session.durationSecs != current.durationSecs ||
                 (SharedPrefsHelper.isInvincibleModeRestrictingNow(this) &&
-                    !session.distractingApps.containsAll(current.distractingApps)))) return false
+                    !session.distractingApps.containsAll(current.distractingApps))) return false
         val updated = current.copy(distractingApps = session.distractingApps)
         this.session = updated
         SharedPrefsHelper.setFocusSessionMeta(

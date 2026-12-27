@@ -14,6 +14,7 @@ void main() {
   late int inserts;
   late int? insertedId;
   late bool allowSave;
+  late bool simulateConcurrentNote;
   late List<Map<String, Object>>? events;
 
   setUp(() {
@@ -21,6 +22,7 @@ void main() {
     var progressJson = '{}';
     events = [];
     allowSave = true;
+    simulateConcurrentNote = false;
     deleted = [];
     inserts = 0;
     insertedId = 77;
@@ -35,7 +37,12 @@ void main() {
         case 'getStudyProgressJson':
           return progressJson;
         case 'saveStudyProgressJson':
-          progressJson = call.arguments as String;
+          if (simulateConcurrentNote) {
+            simulateConcurrentNote = false;
+            progressJson = '{"xpTotal":5,"calmAnchorNote":"Saved elsewhere"}';
+          }
+          if (call.arguments['expected'] != progressJson) return false;
+          progressJson = call.arguments['json'] as String;
           return true;
         case 'upsertCalendarEvent':
           inserts++;
@@ -125,5 +132,34 @@ void main() {
     expect(await todos.deleteTask(first.id), isTrue);
     expect(deleted, isEmpty);
     expect(inserts, 0);
+  });
+
+  test('progress retries a stale edit and keeps the concurrent native update', () async {
+    simulateConcurrentNote = true;
+    final progress = container.read(studyProgressProvider.notifier);
+    expect(await progress.awardXp(15), isTrue);
+    expect(container.read(studyProgressProvider).xpTotal, 20);
+    expect(container.read(studyProgressProvider).calmAnchorNote, 'Saved elsewhere');
+  });
+
+  test('undoing and re-marking the day does not repeatedly grant XP', () async {
+    final progress = container.read(studyProgressProvider.notifier);
+    for (var i = 0; i < 3; i++) {
+      expect(await progress.markDoneForToday(), isTrue);
+    }
+    expect(container.read(studyProgressProvider).xpTotal, 10);
+  });
+
+  test('a restored focus round updates its original day and subject', () async {
+    final progress = container.read(studyProgressProvider.notifier);
+    await progress.recordSubjectFocusMinutes('Math', 25,
+        sessionStart: DateTime(2025, 12, 31, 23, 45), awardBonusXp: true);
+    await progress.recordSubjectFocusMinutes('Math', 5,
+        sessionStart: DateTime(2026));
+    final stats = container.read(studyProgressProvider);
+    expect(stats.dailyFocusMinutes, {'2025-12-31': 25, '2026-01-01': 5});
+    expect(stats.dailySubjectMinutes['2025-12-31'], {'Math': 25});
+    expect(stats.subjectFocusMinutes['Math'], 30);
+    expect(stats.xpTotal, 25);
   });
 }

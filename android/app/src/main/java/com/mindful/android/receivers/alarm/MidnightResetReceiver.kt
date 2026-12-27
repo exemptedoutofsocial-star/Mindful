@@ -100,6 +100,7 @@ class MidnightResetReceiver : BroadcastReceiver() {
                     SharedPrefsHelper.getSetShortsScreenTimeMs(context, 0L)
                 }
 
+                com.mindful.android.widgets.DailyTodoWidgetProvider.refreshAll(context)
                 Log.d(TAG, "doWork: Midnight reset work completed successfully")
                 return Result.success()
             } catch (e: Exception) {

@@ -389,29 +389,23 @@ class _PomodoroTab extends ConsumerWidget {
                               if (!await _canRelaxUnderInvincibleMode(context, ref) || !context.mounted) {
                                 return;
                               }
-                              final completedWorkSeconds = pomo
-                                  .reconcileAt(DateTime.now().millisecondsSinceEpoch)
-                                  .completedCycleWorkSeconds;
-                              if (!await notifier.stop() || !context.mounted) {
-                                if (context.mounted) {
-                                  context.showSnackAlert(context.locale.invincible_mode_snack_alert);
-                                }
-                                return;
-                              }
-                              final active =
-                                  ref.read(focusModeProvider).activeSession.value;
-                              if (active != null && pomo.matchesFocusSession(
+                              final active = ref.read(focusModeProvider).activeSession.value;
+                              final linked = active != null && pomo.matchesFocusSession(
                                 active.startDateTime.millisecondsSinceEpoch,
                                 active.durationSecs,
-                              )) {
-                                await ref
-                                    .read(focusModeProvider.notifier)
-                                    .giveUpOrFinishFocusSession(
-                                      isTheSessionSuccessful: false,
-                                      isFiniteSession: active.durationSecs > 0,
-                                      completedWorkSeconds: completedWorkSeconds,
-                                    );
-                                await ref.read(studyProgressProvider.notifier).load();
+                              );
+                              // A denied stop must leave both clocks and the work block intact.
+                              final stopped = linked
+                                  ? await ref.read(focusModeProvider.notifier)
+                                      .giveUpOrFinishFocusSession(
+                                        isTheSessionSuccessful: false,
+                                        isFiniteSession: true,
+                                      )
+                                  : await notifier.stop();
+                              if (!stopped && context.mounted) {
+                                context.showSnackAlert(
+                                  "This session is locked by your study schedule or Invincible Mode.",
+                                );
                               }
                             },
                           ),
@@ -637,6 +631,9 @@ class _OfflineLearningTabState extends ConsumerState<_OfflineLearningTab>
       final isOwner = await MethodChannelService.instance.isDeviceOwnerApp();
       if (!mounted) return;
       final active = status['isActive'] as bool? ?? false;
+      if (_isActive && !active) {
+        ref.read(studyProgressProvider.notifier).load();
+      }
       final nativeAllowlist =
           (status['allowlist'] as List?)?.cast<String>() ?? [];
       final savedCfgAllowlist = ref.read(studyConfigProvider).offlineLearningAllowlist;
@@ -2904,9 +2901,8 @@ class _DailyTodoTabState extends ConsumerState<_DailyTodoTab> {
     final cfgNotifier = ref.read(studyConfigProvider.notifier);
     final notifier = ref.read(dailyTodosProvider.notifier);
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final pendingTodos = todos.where((t) => !t.isDone).toList();
     final displayedTodos = cfg.topThreeTodosOnly
-        ? pendingTodos.take(3).toList()
+        ? DailyTodoItem.pendingByDeadline(todos).take(3).toList()
         : todos;
     final hiddenCount = todos.length - displayedTodos.length;
 

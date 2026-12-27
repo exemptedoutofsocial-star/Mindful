@@ -137,7 +137,8 @@ class TabFocus extends StatelessWidget {
     );
     if (chosenSubject == null || !context.mounted) return;
 
-    await ref.read(focusModeProvider.notifier).startNewSession();
+    final started = await ref.read(focusModeProvider.notifier).startNewSession();
+    if (!started || !context.mounted) return;
 
     await Future.delayed(300.ms);
     if (context.mounted) {

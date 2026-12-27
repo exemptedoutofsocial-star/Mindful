@@ -8,6 +8,7 @@ import android.net.Uri
 import android.view.View
 import android.widget.RemoteViews
 import com.mindful.android.R
+import com.mindful.android.models.StudyConfig
 import com.mindful.android.helpers.storage.SharedPrefsHelper
 import com.mindful.android.utils.AppUtils
 import com.mindful.android.utils.DateTimeUtils
@@ -71,6 +72,9 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
             val rawTodos = SharedPrefsHelper.getSetDailyTodosJson(context, null)
             val rawProgress = SharedPrefsHelper.getSetStudyProgressJson(context, null)
             val todayKey = DateTimeUtils.todayDateKey()
+            val topThree = StudyConfig.fromJson(
+                SharedPrefsHelper.getSetStudyConfigJson(context, null)
+            ).topThreeTodosOnly
 
             val pendingEntries = mutableListOf<Triple<String, String, Long>>()
             var totalPending = 0
@@ -79,6 +83,11 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
             runCatching {
                 val arr = JSONArray(rawTodos)
                 val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                val dateFmt = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault())
+                val dayStart = DateTimeUtils.todToTodayCal(0)
+                val startMs = dayStart.timeInMillis
+                dayStart.add(java.util.Calendar.DAY_OF_MONTH, 1)
+                val endMs = dayStart.timeInMillis
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val isDone = obj.optBoolean("isDone", false)
@@ -90,7 +99,8 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
                     } else if (title.isNotEmpty()) {
                         totalPending++
                         val label = if (dueMs > 0L) {
-                            "$title • ${timeFmt.format(java.util.Date(dueMs))}"
+                            val fmt = if (dueMs in startMs until endMs) timeFmt else dateFmt
+                            "$title • ${fmt.format(java.util.Date(dueMs))}"
                         } else {
                             title
                         }
@@ -100,7 +110,7 @@ class DailyTodoWidgetProvider : AppWidgetProvider() {
             }
             val pendingTasks = pendingEntries
                 .sortedBy { it.third }
-                .take(4)
+                .take(if (topThree) 3 else ROW_IDS.size)
 
             var dailyGoal = 3
             var streak = 0

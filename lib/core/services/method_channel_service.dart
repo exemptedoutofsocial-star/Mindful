@@ -249,11 +249,11 @@ class MethodChannelService {
   /// Start new focus session or only updates the list of distracting apps if already running.
   ///
   /// This method sends a request to the native side to start focus session.
-  Future<void> updateFocusSession({
+  Future<bool> updateFocusSession({
     required FocusSession session,
     required FocusProfile profile,
   }) async =>
-      await _methodChannel.invokeMethod(
+      await _methodChannel.invokeMethod<bool>(
         'updateFocusSession',
         jsonEncode({
           'startTimeMsEpoch': session.startDateTime.millisecondsSinceEpoch,
@@ -261,18 +261,20 @@ class MethodChannelService {
           'toggleDnd': profile.shouldStartDnd,
           'distractingApps': profile.distractingApps,
         }),
-      );
+      ) ?? false;
 
   /// Giveup or Finish running focus session with success or failure.
   ///
   /// This method sends a request to the native side to stop already running focus session.
   Future<bool> giveUpOrFinishFocusSession({
     required bool isTheSessionSuccessful,
+    required FocusSession session,
   }) async =>
-      await _methodChannel.invokeMethod(
-        'giveUpOrFinishFocusSession',
-        isTheSessionSuccessful,
-      );
+      await _methodChannel.invokeMethod<bool>('giveUpOrFinishFocusSession', {
+        'successful': isTheSessionSuccessful,
+        'start': session.startDateTime.millisecondsSinceEpoch,
+        'duration': session.durationSecs,
+      }) ?? false;
 
   // ===========================================================================================
   // ==================================== PERMISSIONS ==========================================
@@ -562,8 +564,11 @@ class MethodChannelService {
   Future<String> getStudyProgressJson() async =>
       await _methodChannel.invokeMethod<String>('getStudyProgressJson') ?? '{}';
 
-  Future<bool> saveStudyProgressJson(String json) async =>
-      await _methodChannel.invokeMethod<bool>('saveStudyProgressJson', json) ??
+  Future<bool> saveStudyProgressJson(String json, {required String expected}) async =>
+      await _methodChannel.invokeMethod<bool>('saveStudyProgressJson', {
+        'json': json,
+        'expected': expected,
+      }) ??
       false;
 
   Future<bool> updateInvincibleModeState({

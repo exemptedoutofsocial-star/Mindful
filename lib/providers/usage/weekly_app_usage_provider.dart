@@ -46,10 +46,10 @@ class WeeklyAppUsageNotifier extends StateNotifier<Map<DateTime, UsageModel>> {
         .fetchWeeklyAppUsage(packageName: packageName, weekRange: range);
 
     /// Only reload todays usage if needed
-    if (cache.containsKey(dateToday) && todaysUsage.containsKey(packageName)) {
-      cache[dateToday] = todaysUsage[packageName]!;
+    if (cache.containsKey(dateToday)) {
+      cache[dateToday] = todaysUsage[packageName] ?? const UsageModel();
     }
 
-    state = cache;
+    if (mounted) state = cache;
   }
 }

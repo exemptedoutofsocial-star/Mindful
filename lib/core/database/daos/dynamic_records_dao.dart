@@ -72,7 +72,7 @@ class DynamicRecordsDao extends DatabaseAccessor<AppDatabase>
       usageMap.update(
         appUsage.date,
         (v) => v + UsageModel.fromAppUsage(appUsage),
-        ifAbsent: () => const UsageModel(),
+        ifAbsent: () => UsageModel.fromAppUsage(appUsage),
       );
     }
 
@@ -121,7 +121,7 @@ class DynamicRecordsDao extends DatabaseAccessor<AppDatabase>
       usageMap.update(
         appUsage.date,
         (v) => v + UsageModel.fromAppUsage(appUsage),
-        ifAbsent: () => const UsageModel(),
+        ifAbsent: () => UsageModel.fromAppUsage(appUsage),
       );
     }
 
@@ -130,13 +130,16 @@ class DynamicRecordsDao extends DatabaseAccessor<AppDatabase>
 
   /// Insert or Update list of multiple [AppUsageTableCompanion] objects to/in the database.
   Future<void> insertBatchAppUsages(
-    List<AppUsageTableCompanion> usages,
-  ) async =>
+    List<AppUsageTableCompanion> usages, {
+    bool preserveExisting = false,
+  }) async =>
       batch(
         (batch) => batch.insertAll(
           appUsageTable,
           usages,
-          mode: InsertMode.insertOrReplace,
+          mode: preserveExisting
+              ? InsertMode.insertOrIgnore
+              : InsertMode.insertOrReplace,
         ),
       );
 
@@ -387,7 +390,7 @@ class DynamicRecordsDao extends DatabaseAccessor<AppDatabase>
       final startDateTime = row.read(focusSessionsTable.startDateTime);
       final durationSecs = row.read(focusSessionsTable.durationSecs);
 
-      if (startDateTime != null && durationSecs != null) {
+      if (startDateTime != null && durationSecs != null && durationSecs > 0) {
         final day = startDateTime.dateOnly;
         map[day] = (map[day] ?? 0) + durationSecs;
       }

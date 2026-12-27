@@ -1,4 +1,3 @@
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:mindful/core/extensions/ext_date_time.dart';
 import 'package:mindful/models/usage_model.dart';
 
@@ -9,6 +8,11 @@ Map<DateTime, UsageModel> generateEmptyWeekUsage(DateTime dt) {
 
   return Map.fromEntries(
     List.generate(
-        7, (i) => MapEntry(startOfWeek.add(i.days), const UsageModel())),
+      7,
+      (i) => MapEntry(
+        startOfWeek.copyWith(day: startOfWeek.day + i),
+        const UsageModel(),
+      ),
+    ),
   );
 }

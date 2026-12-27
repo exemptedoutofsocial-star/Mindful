@@ -19,7 +19,8 @@ class StudyContentManager(
     private val context: Context,
     private val onBlocked: (reason: String, detail: String?) -> Unit,
     private val onMetadataPending: (packageName: String) -> Unit,
-    private val mediaSessionIdentityProvider: () -> YoutubeChannelEngine.ChannelIdentity? = { null },
+    private val mediaSessionIdentityProvider: (String) -> YoutubeChannelEngine.ChannelIdentity? = { null },
+    private val isConfigCurrent: (StudyConfig) -> Boolean,
     private val isPackageForeground: (String) -> Boolean = { true },
 ) {
     companion object {
@@ -143,8 +144,27 @@ class StudyContentManager(
 
     // Cache the most recently verified approved video so rotating to fullscreen
     // (where YouTube hides the metadata/subscribe row) keeps playing smoothly.
-    private var lastApprovedVideoTitle: String? = null
-    private var lastApprovedAtMs: Long = 0L
+    internal data class Approval(
+        val packageName: String,
+        val shorts: Boolean,
+        val title: String,
+        val config: StudyConfig,
+        val approvedAt: Long,
+    ) {
+        fun validFor(pkg: String, isShort: Boolean, visibleTitle: String?, rules: StudyConfig, now: Long) =
+            title.isNotBlank() && title == visibleTitle && packageName == pkg && shorts == isShort &&
+                config == rules && now - approvedAt in 0L until FULLSCREEN_APPROVAL_TTL_MS
+    }
+
+    @Volatile private var approval: Approval? = null
+    @Volatile private var pendingVideo: Any? = null
+
+    fun leaveYoutubePlayer() {
+        pendingVideo = null
+        approval = null
+        lastYoutubeScanElapsed = -1000L
+        resetYoutubeMetadataRetries()
+    }
 
     private fun hasVisibleViewId(node: AccessibilityNodeInfo, packageName: String, id: String): Boolean =
         runCatching {
@@ -511,14 +531,18 @@ class StudyContentManager(
         val text = raw?.trim().orEmpty()
         if (text.isEmpty() || text.length > 220) return
 
-        YOUTUBE_CHANNEL_ID_REGEX.findAll(text).forEach { ids.add(it.value) }
-        YOUTUBE_HANDLE_REGEX.findAll(text).forEach {
-            handles.add(StudyConfig.normalizeHandle(it.value))
+        // Descriptions, video titles and recommendations can mention unrelated
+        // creators. Only use identifiers from an owner field or owner action.
+        if (fromOwnerNode || SUBSCRIBE_LABEL_REGEX.matches(text.trimEnd('.'))) {
+            YOUTUBE_CHANNEL_ID_REGEX.findAll(text).forEach { ids.add(it.value) }
+            YOUTUBE_HANDLE_REGEX.findAll(text).forEach {
+                handles.add(StudyConfig.normalizeHandle(it.value))
+            }
         }
 
         // YouTube's native accessibility labels on the channel bar / subscribe button:
         // e.g. "Subscribe to Physics Wallah.", "Go to channel Khan Academy", "Unsubscribe from 3Blue1Brown."
-        SUBSCRIBE_LABEL_REGEX.findAll(text).forEach { match ->
+        SUBSCRIBE_LABEL_REGEX.matchEntire(text.trimEnd('.'))?.let { match ->
             val candidate = match.groupValues[1]
                 .replace(Regex("\\s*(channel|to get access.*)$", RegexOption.IGNORE_CASE), "")
                 .trim(' ', '.', ',', ':', '-', '•', '·')
@@ -574,7 +598,10 @@ class StudyContentManager(
                     .forEach { n ->
                         val isOwnerText = id != "subscribe_button"
                         extractCandidatesFromText(n.text?.toString(), ids, handles, names, isOwnerText)
-                        extractCandidatesFromText(n.contentDescription?.toString(), ids, handles, names, false)
+                        val desc = n.contentDescription?.toString()
+                        val ownerIdentifier = isOwnerText && desc != null &&
+                            (YOUTUBE_HANDLE_REGEX.matches(desc) || YOUTUBE_CHANNEL_ID_REGEX.matches(desc))
+                        extractCandidatesFromText(desc, ids, handles, names, ownerIdentifier)
                     }
             }
         }
@@ -627,7 +654,13 @@ class StudyContentManager(
     ) {
         if (!studyConfig.youtubeStudyEnabled) return
         val scanNow = android.os.SystemClock.elapsedRealtime()
-        if (scanNow - lastYoutubeScanElapsed < 350L) return
+        if (scanNow - lastYoutubeScanElapsed < 350L) {
+            onMetadataPending(packageName)
+            return
+        }
+        val check = Any()
+        pendingVideo = check
+        fun current() = pendingVideo === check && isPackageForeground(packageName) && isConfigCurrent(studyConfig)
         lastYoutubeScanElapsed = scanNow
 
         val isShortsScreen = isYoutubeShortsOpen(node, packageName)
@@ -645,7 +678,7 @@ class StudyContentManager(
         }
 
         if (!isWatchScreen && !isShortsScreen) {
-            resetYoutubeMetadataRetries()
+            leaveYoutubePlayer()
             // Inbuilt YouTube Home Screen Blocker: redirect Home feed straight to Search
             if (studyConfig.youtubeBlockHomeScreen &&
                 !isYoutubeSearchSurface(node, packageName) &&
@@ -664,94 +697,58 @@ class StudyContentManager(
 
         val videoTitle = extractVideoTitle(node, packageName)
         val axIdentity = extractYoutubeIdentity(node, packageName)
-        val msIdentity = mediaSessionIdentityProvider()
+        val media = mediaSessionIdentityProvider(packageName)
+        val surface = if (isShortsScreen) "Shorts" else "Watch"
+        val visible = YoutubeChannelEngine.ChannelIdentity(
+            channelIds = axIdentity.channelIds,
+            handles = axIdentity.handles,
+            channelNames = axIdentity.channelNames,
+            videoTitle = videoTitle.orEmpty(),
+            source = "Accessibility ($surface)",
+        )
+        val effectiveIdentity = if (media != null && visible.corroborates(media)) {
+            visible.copy(
+                channelIds = visible.channelIds + media.channelIds,
+                handles = visible.handles + media.handles,
+                channelNames = visible.channelNames + media.channelNames,
+                videoId = media.videoId,
+                source = "MediaSession+$surface",
+            )
+        } else visible
 
-        // On Shorts, MediaSession can briefly lag behind swipes, so prefer fresh Accessibility
-        // channel/handle info unless MediaSession matches the visible Short title/channel.
-        val msMatchesCurrent = msIdentity != null && !msIdentity.isEmpty && (
-            axIdentity.isEmpty ||
-                (!isShortsScreen && videoTitle == null) ||
-                (!isShortsScreen && msIdentity.videoTitle.isBlank()) ||
-                (videoTitle != null && msIdentity.videoTitle.equals(videoTitle, true)) ||
-                msIdentity.channelNames.any { m -> axIdentity.channelNames.any { a -> a.equals(m, true) } } ||
-                msIdentity.handles.any { m -> axIdentity.handles.any { a -> a.equals(m, true) } }
-            )
-
-        val surfaceLabel = if (isShortsScreen) "Shorts" else "Watch"
-        val effectiveIdentity = when {
-            msMatchesCurrent && !axIdentity.isEmpty -> YoutubeChannelEngine.ChannelIdentity(
-                channelIds = axIdentity.channelIds + msIdentity!!.channelIds,
-                handles = axIdentity.handles + msIdentity.handles,
-                channelNames = axIdentity.channelNames + msIdentity.channelNames,
-                videoTitle = videoTitle ?: msIdentity.videoTitle,
-                videoId = msIdentity.videoId,
-                source = "MediaSession+$surfaceLabel",
-            )
-            msMatchesCurrent -> msIdentity!!.copy(
-                videoTitle = msIdentity.videoTitle.ifBlank { videoTitle.orEmpty() },
-                source = "MediaSession ($surfaceLabel)",
-            )
-            !axIdentity.isEmpty -> YoutubeChannelEngine.ChannelIdentity(
-                channelIds = axIdentity.channelIds,
-                handles = axIdentity.handles,
-                channelNames = axIdentity.channelNames,
-                videoTitle = videoTitle.orEmpty(),
-                source = "Accessibility ($surfaceLabel)",
-            )
-            else -> YoutubeChannelEngine.ChannelIdentity(
-                videoTitle = videoTitle.orEmpty(),
-                source = "Accessibility ($surfaceLabel)",
+        val isBlocklist = studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST
+        val title = effectiveIdentity.videoTitle
+        val previousApproval = approval
+        if (previousApproval?.validFor(packageName, isShortsScreen, videoTitle, studyConfig, scanNow) != true) {
+            approval = null
+        }
+        fun rememberApproval() {
+            approval = if (title.isBlank()) null else Approval(
+                packageName, isShortsScreen, title, studyConfig, android.os.SystemClock.elapsedRealtime()
             )
         }
 
-        val nowMs = System.currentTimeMillis()
-        val isBlocklist = studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST
-
         if (effectiveIdentity.isEmpty) {
-            // Try resolving from video title asynchronously (e.g. Litho hid channel bar but title exists)
-            if (!videoTitle.isNullOrBlank() && videoTitle.length >= 4) {
-                YoutubeChannelEngine.resolveVideoAsync(title = videoTitle) { resolved ->
-                    if (resolved == null) return@resolveVideoAsync
-                    val resolvedId = YoutubeChannelEngine.ChannelIdentity(
-                        channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else emptySet(),
-                        handles = if (resolved.handle.isNotEmpty()) setOf(resolved.handle) else emptySet(),
-                        channelNames = if (resolved.name.isNotEmpty()) setOf(resolved.name) else emptySet(),
-                        videoTitle = videoTitle,
-                        source = "YouTube Search ($surfaceLabel)",
-                    )
-                    val resolvedVerdict = YoutubeChannelEngine.evaluateChannel(resolvedId, studyConfig)
-                    YoutubeChannelEngine.updateTelemetry(resolvedId, resolvedVerdict)
-                    if (resolvedVerdict == YoutubeChannelEngine.Verdict.BLOCKED &&
-                        isPackageForeground(packageName)
-                    ) {
-                        val found = resolvedId.displayLabel()
-                        val msg = if (isBlocklist) {
-                            "Channel '$found' is on your YouTube blocked list."
-                        } else {
-                            "Channel '$found' is not on your YouTube Study allowlist."
-                        }
-                        onBlocked("YOUTUBE_STUDY", msg)
-                    }
-                }
-            }
-
-            // Never fail-close when using Blocklist mode.
-            if (isBlocklist) {
+            if (approval != null) {
                 resetYoutubeMetadataRetries()
                 return
             }
-
-            // Keep playing if this exact video/fullscreen session was already approved recently.
-            // Never reuse a null-title approval inside Shorts so swiping to a blocked Short is caught.
-            val cacheFresh = (nowMs - lastApprovedAtMs) < FULLSCREEN_APPROVAL_TTL_MS
-            val sameVideoOrFullscreen = if (isShortsScreen) {
-                videoTitle != null && videoTitle == lastApprovedVideoTitle
-            } else {
-                lastApprovedVideoTitle == null ||
-                    videoTitle == null ||
-                    videoTitle == lastApprovedVideoTitle
+            if (title.length >= 4) {
+                YoutubeChannelEngine.resolveVideoAsync(observer = this, title = title) { resolved ->
+                    if (resolved == null || !current()) return@resolveVideoAsync
+                    val found = effectiveIdentity.enrichedWith(resolved)
+                    val verdict = YoutubeChannelEngine.evaluateChannel(found, studyConfig)
+                    YoutubeChannelEngine.updateTelemetry(found, verdict)
+                    if (verdict == YoutubeChannelEngine.Verdict.BLOCKED) {
+                        pendingVideo = null
+                        onBlocked("YOUTUBE_STUDY", "Channel '${found.displayLabel()}' blocked by Study Mode.")
+                    } else if (verdict == YoutubeChannelEngine.Verdict.ALLOWED) {
+                        rememberApproval()
+                    }
+                }
+                if (pendingVideo !== check || approval != null) return
             }
-            if (cacheFresh && lastApprovedAtMs > 0L && sameVideoOrFullscreen) {
+            if (isBlocklist) {
                 resetYoutubeMetadataRetries()
                 return
             }
@@ -776,6 +773,7 @@ class StudyContentManager(
                 onMetadataPending(packageName)
                 return
             }
+            pendingVideo = null
             onBlocked(
                 "YOUTUBE_STUDY",
                 "Channel metadata unavailable after $MAX_YOUTUBE_METADATA_RETRIES retries. Blocked for Study Mode safety."
@@ -788,12 +786,12 @@ class StudyContentManager(
         YoutubeChannelEngine.updateTelemetry(effectiveIdentity, verdict)
 
         if (verdict == YoutubeChannelEngine.Verdict.ALLOWED) {
-            lastApprovedVideoTitle = videoTitle ?: effectiveIdentity.videoTitle.ifBlank { null }
-            lastApprovedAtMs = nowMs
+            rememberApproval()
             return
         }
 
         if (verdict == YoutubeChannelEngine.Verdict.BLOCKED) {
+            approval = null
             // Avoid false blocks when allowlist contains canonical UC... IDs and we only scraped display name.
             val needsIdCheck = !isBlocklist &&
                 studyConfig.allowedYoutubeChannelIds.isNotEmpty() &&
@@ -801,42 +799,24 @@ class StudyContentManager(
                 !studyConfig.youtubeBlockUnreadableMetadata
             if (needsIdCheck) {
                 YoutubeChannelEngine.resolveVideoAsync(
+                    observer = this,
                     videoId = effectiveIdentity.videoId,
                     title = effectiveIdentity.videoTitle,
                     artist = effectiveIdentity.channelNames.firstOrNull().orEmpty(),
                 ) { resolved ->
-                    val enriched = if (resolved != null) {
-                        effectiveIdentity.copy(
-                            channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else effectiveIdentity.channelIds,
-                            handles = if (resolved.handle.isNotEmpty()) effectiveIdentity.handles + resolved.handle else effectiveIdentity.handles,
-                            channelNames = if (resolved.name.isNotEmpty()) effectiveIdentity.channelNames + resolved.name else effectiveIdentity.channelNames,
-                            source = if (effectiveIdentity.videoId.isNotEmpty()) "YouTube oEmbed" else "YouTube Search",
-                        )
+                    if (!current()) return@resolveVideoAsync
+                    val enriched = resolved?.let { effectiveIdentity.enrichedWith(it) } ?: effectiveIdentity
+                    val verified = YoutubeChannelEngine.evaluateChannel(enriched, studyConfig)
+                    YoutubeChannelEngine.updateTelemetry(enriched, verified)
+                    if (verified == YoutubeChannelEngine.Verdict.ALLOWED) {
+                        rememberApproval()
                     } else {
-                        effectiveIdentity
-                    }
-                    val verifiedVerdict = YoutubeChannelEngine.evaluateChannel(enriched, studyConfig)
-                    YoutubeChannelEngine.updateTelemetry(enriched, verifiedVerdict)
-                    if (verifiedVerdict == YoutubeChannelEngine.Verdict.BLOCKED) {
-                        lastApprovedVideoTitle = null
-                        lastApprovedAtMs = 0L
-                        if (isPackageForeground(packageName)) {
-                            onBlocked(
-                                "YOUTUBE_STUDY",
-                                "Channel '${enriched.displayLabel()}' is not on your YouTube Study allowlist."
-                            )
-                        }
-                    } else {
-                        lastApprovedVideoTitle = videoTitle ?: enriched.videoTitle.ifBlank { null }
-                        lastApprovedAtMs = System.currentTimeMillis()
+                        onBlocked("YOUTUBE_STUDY", "Channel '${enriched.displayLabel()}' is not on your YouTube Study allowlist.")
                     }
                 }
                 return
             }
 
-            // Blocked channel detected — clear approval cache and block!
-            lastApprovedVideoTitle = null
-            lastApprovedAtMs = 0L
             val found = effectiveIdentity.displayLabel()
             val msg = if (isBlocklist) {
                 "Channel '$found' is on your YouTube blocked list."

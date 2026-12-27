@@ -253,15 +253,15 @@ object OverlayBuilder {
         if (isYoutubeApp) {
             val rawCfg = SharedPrefsHelper.getSetStudyConfigJson(context, null)
             val cfg = StudyConfig.fromJson(rawCfg)
-            val hasChannels = cfg.hasYoutubeAllowlist
-            val accessibilityRunning = com.mindful.android.utils.Utils.isServiceRunning(
+            val hasChannels = cfg.canUseYoutubeStudyShortcut
+            fun accessibilityRunning() = com.mindful.android.utils.Utils.isServiceRunning(
                 context,
                 com.mindful.android.services.accessibility.MindfulAccessibilityService::class.java
             )
             studyModeBtn.visibility = View.VISIBLE
             studyModeBtn.text = if (state.type == RestrictionType.YOUTUBE_STUDY) {
                 "Open YouTube Search (Study Mode)"
-            } else if (hasChannels && accessibilityRunning) {
+            } else if (hasChannels && accessibilityRunning()) {
                 if (cfg.youtubeStudyEnabled) "Continue in YouTube Study Mode" else "Switch to YouTube Study Mode"
             } else {
                 "Enable YouTube Study Mode"
@@ -277,7 +277,8 @@ object OverlayBuilder {
                         dismissOverlay.invoke()
                         return@runOnMainThread
                     }
-                    if (hasChannels && accessibilityRunning) {
+                    val unchanged = rawCfg == SharedPrefsHelper.getSetStudyConfigJson(context, null)
+                    if (unchanged && hasChannels && accessibilityRunning()) {
                         if (!cfg.youtubeStudyEnabled) {
                             SharedPrefsHelper.getSetStudyConfigJson(
                                 context,
@@ -312,8 +313,10 @@ object OverlayBuilder {
                         if (launched) {
                             dismissOverlay.invoke()
                         }
-                        val msg = if (!hasChannels) {
-                            "Add approved study channels in YouTube Study Mode first."
+                        val msg = if (!unchanged) {
+                            "Study settings changed. Review YouTube Study Mode before continuing."
+                        } else if (!hasChannels) {
+                            "Select allowlist mode and add approved study channels first."
                         } else {
                             "Enable Accessibility permission so YouTube Study Mode can filter channels."
                         }

@@ -190,8 +190,13 @@ class _MandatorySchedulePromptScreenState
         await _loadSchedule();
         return;
       }
-      await focus.startNewSession(durationSecs: _remainingSeconds);
+      final started = await focus.startNewSession(durationSecs: _remainingSeconds);
       if (!mounted) return;
+      if (!started) {
+        context.showSnackAlert("Another session is active. Refreshing the schedule.");
+        await _loadSchedule();
+        return;
+      }
       MandatorySchedulePromptScreen.dismissedUpcomingKey = null;
       Navigator.of(context).pushReplacementNamed(AppRoutes.activeSessionPath);
     } finally {

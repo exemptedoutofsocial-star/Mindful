@@ -54,8 +54,22 @@ class YoutubeMediaSessionMonitor(
     @Volatile private var youtubePackages: Set<String> = emptySet()
 
     // Last observed YouTube MediaSession identity for fallback correlation inside StudyContentManager
-    @Volatile var lastActiveIdentity: YoutubeChannelEngine.ChannelIdentity? = null
-        private set
+    @Volatile private var activeToken: MediaSession.Token? = null
+    @Volatile private var lastActiveIdentity: YoutubeChannelEngine.ChannelIdentity? = null
+
+    fun activeIdentityFor(packageName: String): YoutubeChannelEngine.ChannelIdentity? {
+        val token = activeToken ?: return null
+        val controller = sessions[token]?.controller ?: return null
+        if (controller.packageName != packageName || !isPlayingOrBuffering(controller.playbackState)) return null
+        return lastActiveIdentity
+    }
+
+    private fun clearPlayback(token: MediaSession.Token?) {
+        if (token == activeToken) {
+            activeToken = null
+            lastActiveIdentity = null
+        }
+    }
 
     private var lastBlockedKey: String = ""
     private var lastBlockedAtMs: Long = 0L
@@ -116,7 +130,8 @@ class YoutubeMediaSessionMonitor(
         }
         started = false
         clearCallbacks()
-        lastActiveIdentity = null
+        clearPlayback(activeToken)
+        YoutubeChannelEngine.mediaSessionReady = false
     }
 
     fun dispose() = stop()
@@ -136,6 +151,7 @@ class YoutubeMediaSessionMonitor(
         // Detach stale sessions
         val staleTokens = sessions.keys.filter { it !in keepByToken.keys }
         staleTokens.forEach { token ->
+            clearPlayback(token)
             sessions.remove(token)?.let { attached ->
                 runCatching { attached.controller.unregisterCallback(attached.callback) }
             }
@@ -156,9 +172,7 @@ class YoutubeMediaSessionMonitor(
                     sessions.remove(token)?.let { attached ->
                         runCatching { attached.controller.unregisterCallback(attached.callback) }
                     }
-                    if (sessions.isEmpty()) {
-                        lastActiveIdentity = null
-                    }
+                    clearPlayback(token)
                 }
             }
             sessions[token] = AttachedSession(controller, cb)
@@ -220,104 +234,48 @@ class YoutubeMediaSessionMonitor(
         state: PlaybackState? = controller.playbackState,
     ) {
         val currentConfig = config
-        if (!currentConfig.youtubeStudyEnabled) return
-        val identity = extractIdentity(metadata) ?: return
+        val token = controller.sessionToken
+        if (!started || !currentConfig.youtubeStudyEnabled || sessions[token]?.controller !== controller) return
+        val identity = extractIdentity(metadata)
+        if (identity == null || !isPlayingOrBuffering(state)) {
+            clearPlayback(token)
+            return
+        }
+        activeToken = token
         lastActiveIdentity = identity
-
-        val playing = isPlayingOrBuffering(state)
         val verdict = YoutubeChannelEngine.evaluateChannel(identity, currentConfig)
         YoutubeChannelEngine.updateTelemetry(identity, verdict)
-
-        if (!playing) return
-
-        when (verdict) {
-            YoutubeChannelEngine.Verdict.ALLOWED -> {
-                lastBlockedKey = ""
-                // In blocklist mode, still enrich if user blocked channels by UC... ID and MediaSession
-                // only exposed the display name.
-                if (currentConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST &&
-                    currentConfig.blockedYoutubeChannelIds.isNotEmpty() &&
-                    identity.channelIds.isEmpty()
-                ) {
-                    YoutubeChannelEngine.resolveVideoAsync(
-                        videoId = identity.videoId,
-                        title = identity.videoTitle,
-                        artist = identity.channelNames.firstOrNull().orEmpty(),
-                    ) { resolved ->
-                        if (resolved == null) return@resolveVideoAsync
-                        val enriched = identity.copy(
-                            channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else identity.channelIds,
-                            handles = if (resolved.handle.isNotEmpty()) identity.handles + resolved.handle else identity.handles,
-                            channelNames = if (resolved.name.isNotEmpty()) identity.channelNames + resolved.name else identity.channelNames,
-                            source = if (identity.videoId.isNotEmpty()) "YouTube oEmbed" else "YouTube Search",
-                        )
-                        val verifiedVerdict = YoutubeChannelEngine.evaluateChannel(enriched, config)
-                        YoutubeChannelEngine.updateTelemetry(enriched, verifiedVerdict)
-                        if (verifiedVerdict == YoutubeChannelEngine.Verdict.BLOCKED &&
-                            isPlayingOrBuffering(controller.playbackState)
-                        ) {
-                            mainHandler.post { enforceBlock(controller, enriched) }
-                        }
-                    }
-                }
-            }
-            YoutubeChannelEngine.Verdict.BLOCKED -> {
-                // Only defer for async UC... ID resolution when the allowlist actually contains UC... IDs
-                // and MediaSession only gave a display name. Otherwise pause instantaneously (works offline too!).
-                val needsIdCheck = currentConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_ALLOWLIST &&
-                    currentConfig.allowedYoutubeChannelIds.isNotEmpty() &&
-                    identity.channelIds.isEmpty() &&
-                    !currentConfig.youtubeBlockUnreadableMetadata
-                if (needsIdCheck) {
-                    YoutubeChannelEngine.resolveVideoAsync(
-                        videoId = identity.videoId,
-                        title = identity.videoTitle,
-                        artist = identity.channelNames.firstOrNull().orEmpty(),
-                    ) { resolved ->
-                        val enriched = if (resolved != null) {
-                            identity.copy(
-                                channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else identity.channelIds,
-                                handles = if (resolved.handle.isNotEmpty()) identity.handles + resolved.handle else identity.handles,
-                                channelNames = if (resolved.name.isNotEmpty()) identity.channelNames + resolved.name else identity.channelNames,
-                                source = if (identity.videoId.isNotEmpty()) "YouTube oEmbed" else "YouTube Search",
-                            )
-                        } else {
-                            identity
-                        }
-                        val verifiedVerdict = YoutubeChannelEngine.evaluateChannel(enriched, config)
-                        YoutubeChannelEngine.updateTelemetry(enriched, verifiedVerdict)
-                        if (verifiedVerdict == YoutubeChannelEngine.Verdict.BLOCKED &&
-                            isPlayingOrBuffering(controller.playbackState)
-                        ) {
-                            mainHandler.post { enforceBlock(controller, enriched) }
-                        }
-                    }
-                    return
-                }
-                enforceBlock(controller, identity)
-            }
-            YoutubeChannelEngine.Verdict.UNKNOWN -> {
-                // Only have title or video ID — resolve channel asynchronously via YouTube oEmbed/search!
-                YoutubeChannelEngine.resolveVideoAsync(
-                    videoId = identity.videoId,
-                    title = identity.videoTitle,
-                    artist = identity.channelNames.firstOrNull().orEmpty(),
-                ) { resolved ->
-                    if (resolved == null) return@resolveVideoAsync
-                    val enriched = identity.copy(
-                        channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else emptySet(),
-                        handles = if (resolved.handle.isNotEmpty()) setOf(resolved.handle) else emptySet(),
-                        channelNames = if (resolved.name.isNotEmpty()) setOf(resolved.name) else emptySet(),
-                        source = if (identity.videoId.isNotEmpty()) "YouTube oEmbed" else "YouTube Search",
-                    )
-                    val resolvedVerdict = YoutubeChannelEngine.evaluateChannel(enriched, config)
-                    YoutubeChannelEngine.updateTelemetry(enriched, resolvedVerdict)
-                    if (resolvedVerdict == YoutubeChannelEngine.Verdict.BLOCKED &&
-                        isPlayingOrBuffering(controller.playbackState)
-                    ) {
-                        mainHandler.post { enforceBlock(controller, enriched) }
-                    }
-                }
+        val blocklist = currentConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_BLOCKLIST
+        val needsLookup = when (verdict) {
+            YoutubeChannelEngine.Verdict.UNKNOWN -> true
+            YoutubeChannelEngine.Verdict.ALLOWED -> blocklist && identity.channelIds.isEmpty() &&
+                currentConfig.blockedYoutubeChannelIds.isNotEmpty()
+            YoutubeChannelEngine.Verdict.BLOCKED -> !blocklist && identity.channelIds.isEmpty() &&
+                currentConfig.allowedYoutubeChannelIds.isNotEmpty() && !currentConfig.youtubeBlockUnreadableMetadata
+        }
+        if (!needsLookup) {
+            if (verdict == YoutubeChannelEngine.Verdict.BLOCKED) enforceBlock(controller, identity)
+            else lastBlockedKey = ""
+            return
+        }
+        YoutubeChannelEngine.resolveVideoAsync(
+            observer = token,
+            videoId = identity.videoId,
+            title = identity.videoTitle,
+            artist = identity.channelNames.firstOrNull().orEmpty(),
+        ) { resolved ->
+            mainHandler.post {
+                // A user can switch videos, change a rule or leave YouTube while
+                // a network lookup is pending. Recheck at the point of enforcement.
+                if (!started || currentConfig != config || sessions[token]?.controller !== controller ||
+                    !isPlayingOrBuffering(controller.playbackState) ||
+                    extractIdentity(controller.metadata) != identity
+                ) return@post
+                val enriched = resolved?.let { identity.enrichedWith(it) } ?: identity
+                if (activeToken == token) lastActiveIdentity = enriched
+                val verified = YoutubeChannelEngine.evaluateChannel(enriched, currentConfig)
+                YoutubeChannelEngine.updateTelemetry(enriched, verified)
+                if (verified == YoutubeChannelEngine.Verdict.BLOCKED) enforceBlock(controller, enriched)
             }
         }
     }

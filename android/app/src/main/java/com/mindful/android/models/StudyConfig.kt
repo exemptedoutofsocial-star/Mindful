@@ -91,6 +91,10 @@ data class StudyConfig(
             allowedYoutubeHandles.isNotEmpty() ||
             allowedYoutubeChannelNames.isNotEmpty()
 
+    // A saved allowlist can remain in settings while blocklist mode is active.
+    val canUseYoutubeStudyShortcut: Boolean
+        get() = youtubeFilterMode == YOUTUBE_MODE_ALLOWLIST && hasYoutubeAllowlist
+
     val hasYoutubeBlocklist: Boolean
         get() = blockedYoutubeChannelIds.isNotEmpty() ||
             blockedYoutubeHandles.isNotEmpty() ||

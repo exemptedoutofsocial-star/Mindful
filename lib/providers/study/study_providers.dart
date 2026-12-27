@@ -5,17 +5,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mindful/core/services/method_channel_service.dart';
 import 'package:mindful/models/study_models.dart';
 import 'package:mindful/providers/focus/focus_mode_provider.dart';
+import 'package:mindful/providers/study/study_progress_provider.dart';
+
+export 'package:mindful/providers/study/study_progress_provider.dart';
 
 final studyConfigProvider =
     StateNotifierProvider<StudyConfigNotifier, StudyConfig>(
-  (ref) => StudyConfigNotifier(),
+  (ref) => StudyConfigNotifier(ref),
 );
 
 class StudyConfigNotifier extends StateNotifier<StudyConfig> {
   late final Future<void> _ready;
   Future<void> _pending = Future.value();
 
-  StudyConfigNotifier() : super(const StudyConfig()) {
+  final Ref _ref;
+
+  StudyConfigNotifier(this._ref) : super(const StudyConfig()) {
     _ready = load();
   }
 
@@ -40,15 +45,9 @@ class StudyConfigNotifier extends StateNotifier<StudyConfig> {
             state.topThreeTodosOnly != next.topThreeTodosOnly ||
             state.ifThenCue != next.ifThenCue;
         if (!onlyHarmlessUiChanged) {
-          final todayKey = StudyProgress.dateKeyOf(DateTime.now());
-          final rawP = await MethodChannelService.instance.getStudyProgressJson();
-          final p = StudyProgress.fromJsonString(rawP);
-          final nextP = p.copyWith(
-            settingsEditsDateKey: todayKey,
-            settingsEditsCount: p.settingsEditsToday(todayKey) + 1,
-          );
-          await MethodChannelService.instance
-              .saveStudyProgressJson(jsonEncode(nextP.toJson()));
+          if (mounted) {
+            await _ref.read(studyProgressProvider.notifier).recordSettingsEdit();
+          }
         }
       }
       await load();
@@ -224,19 +223,21 @@ class PomodoroNotifier extends StateNotifier<PomodoroState> {
         final fitted = targetTotalMinutes != null && targetTotalMinutes > 0
             ? state.fitForWindowMinutes(targetTotalMinutes)
             : state;
-        final now = DateTime.now().millisecondsSinceEpoch;
-        state = fitted.copyWith(
-          currentRound: 1,
-          phase: PomodoroPhase.work,
-          phaseEndEpochMs: now + (fitted.workMinutes * 60 * 1000),
-          cycleStartEpochMs: now,
+        final started = await focus.startNewSession(
+          durationSecs: fitted.plannedDurationSeconds,
+          prepare: () async {
+            if (!mounted) return false;
+            final now = DateTime.now().millisecondsSinceEpoch;
+            state = fitted.copyWith(
+              currentRound: 1,
+              phase: PomodoroPhase.work,
+              phaseEndEpochMs: now + fitted.workMinutes * 60000,
+              cycleStartEpochMs: now,
+            );
+            return _persist();
+          },
         );
-        if (!await _persist()) return false;
-        await MethodChannelService.instance.setPomodoroBreak(false);
-        if (!mounted) return false;
-        // Finish linking the Focus session independently of the initiating widget's lifetime.
-        await focus.startNewSession(durationSecs: state.plannedDurationSeconds);
-        if (!mounted) return false;
+        if (!mounted || !started) return false;
         _ensureTicker();
         return true;
       });
@@ -262,189 +263,6 @@ class PomodoroNotifier extends StateNotifier<PomodoroState> {
     _ticker?.cancel();
     super.dispose();
   }
-}
-
-final studyProgressProvider =
-    StateNotifierProvider<StudyProgressNotifier, StudyProgress>(
-  (ref) => StudyProgressNotifier(),
-);
-
-class StudyProgressNotifier extends StateNotifier<StudyProgress> {
-  late final Future<void> _ready;
-  Future<void> _pending = Future.value();
-
-  StudyProgressNotifier() : super(const StudyProgress()) {
-    _ready = load();
-  }
-
-  Future<void> load() async {
-    final raw = await MethodChannelService.instance.getStudyProgressJson();
-    if (mounted) {
-      state = StudyProgress.fromJsonString(raw).withUnlockedRewards();
-    }
-  }
-
-  Future<bool> _mutate(StudyProgress Function(StudyProgress) change) {
-    final operation = _pending.then((_) async {
-      await _ready;
-      if (!mounted) return false;
-      // Reload latest so thoughts dumped from the native floating bubble are preserved!
-      final latestRaw = await MethodChannelService.instance.getStudyProgressJson();
-      final base = StudyProgress.fromJsonString(latestRaw);
-      final next = change(base).withUnlockedRewards();
-      final saved = await MethodChannelService.instance
-          .saveStudyProgressJson(jsonEncode(next.toJson()));
-      if (saved && mounted) state = next;
-      return saved;
-    });
-    _pending = operation.then<void>(
-      (_) {},
-      onError: (Object error, StackTrace stackTrace) {},
-    );
-    return operation;
-  }
-
-  Future<bool> recordTodoToggled({
-    required String taskId,
-    required bool nowDone,
-    required String dateKey,
-  }) =>
-      _mutate((p) {
-        final heatmap = Map<String, int>.from(p.todoHeatmap);
-        var xp = p.xpTotal;
-        var rewarded = [...p.rewardedTaskIds];
-        var next = p;
-
-        if (nowDone) {
-          heatmap[dateKey] = (heatmap[dateKey] ?? 0) + 1;
-          // Anti-farming & anti-OCD: award XP once per unique task ID
-          if (!rewarded.contains(taskId)) {
-            xp += 15;
-            rewarded.add(taskId);
-            if (rewarded.length > 500) {
-              rewarded = rewarded.sublist(rewarded.length - 500);
-            }
-          }
-          next = next.withCompassionateActivity(DateTime.now());
-        } else {
-          final current = heatmap[dateKey] ?? 0;
-          if (current <= 1) {
-            heatmap.remove(dateKey);
-          } else {
-            heatmap[dateKey] = current - 1;
-          }
-        }
-        return next.copyWith(
-          todoHeatmap: heatmap,
-          xpTotal: xp,
-          rewardedTaskIds: rewarded,
-        );
-      });
-
-  Future<bool> awardXp(int amount, {bool countStreakActivity = false}) =>
-      _mutate((p) {
-        if (amount <= 0) return p;
-        final base = countStreakActivity
-            ? p.withCompassionateActivity(DateTime.now())
-            : p;
-        return base.copyWith(xpTotal: base.xpTotal + amount);
-      });
-
-  Future<bool> setDailyGoal(int goal) =>
-      _mutate((p) => p.copyWith(dailyTodoGoal: goal.clamp(1, 12).toInt()));
-
-  Future<bool> markDoneForToday() => _mutate((p) {
-        final todayKey = StudyProgress.dateKeyOf(DateTime.now());
-        if (p.doneForTodayDateKey == todayKey) {
-          return p.copyWith(doneForTodayDateKey: '');
-        }
-        // Reward healthy stopping instead of endless perfectionist tweaking.
-        final bonus = p.doneForTodayDateKey == todayKey ? 0 : 10;
-        return p.withCompassionateActivity(DateTime.now()).copyWith(
-              doneForTodayDateKey: todayKey,
-              xpTotal: p.xpTotal + bonus,
-            );
-      });
-
-  Future<bool> setCalmAnchorNote(String note) => _mutate(
-        (p) => p.copyWith(
-          calmAnchorNote: note.trim().isEmpty
-              ? StudyProgress.defaultAnchor
-              : note.trim(),
-        ),
-      );
-
-  Future<bool> addBrainDump(String text, {String tag = 'Idea'}) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return Future.value(false);
-    final safeTag = BrainDumpItem.validTags.contains(tag) ? tag : 'Idea';
-    return _mutate((p) {
-      final item = BrainDumpItem(
-        id: '${DateTime.now().microsecondsSinceEpoch}',
-        text: trimmed,
-        tag: safeTag,
-        createdAtMs: DateTime.now().millisecondsSinceEpoch,
-      );
-      return p.copyWith(
-        brainDumpItems: [item, ...p.brainDumpItems.take(199)],
-        xpTotal: p.xpTotal + 5,
-      );
-    });
-  }
-
-  Future<bool> archiveBrainDump(String id) => _mutate(
-        (p) => p.copyWith(
-          brainDumpItems: p.brainDumpItems
-              .where((item) => item.id != id)
-              .toList(),
-        ),
-      );
-
-  Future<bool> addDelayVaultDraft(String text, {int waitMinutes = 15}) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return Future.value(false);
-    final now = DateTime.now().millisecondsSinceEpoch;
-    return _mutate((p) {
-      final item = DelayVaultItem(
-        id: '$now',
-        draftText: trimmed,
-        createdAtMs: now,
-        unlockAtMs: now + waitMinutes.clamp(5, 60) * 60000,
-      );
-      return p.copyWith(
-        delayVaultItems: [item, ...p.delayVaultItems.take(29)],
-        xpTotal: p.xpTotal + 5,
-      );
-    });
-  }
-
-  Future<bool> removeDelayVaultItem(String id) => _mutate(
-        (p) => p.copyWith(
-          delayVaultItems: p.delayVaultItems
-              .where((item) => item.id != id)
-              .toList(),
-        ),
-      );
-
-  Future<bool> recordSubjectFocusMinutes(String tag, int minutes) =>
-      _mutate((p) {
-        if (minutes <= 0) return p;
-        final nextMap = Map<String, int>.from(p.subjectFocusMinutes);
-        final key = tag.trim().isEmpty ? 'Class 11' : tag.trim();
-        nextMap[key] = (nextMap[key] ?? 0) + minutes;
-        return p.copyWith(subjectFocusMinutes: nextMap);
-      });
-
-  Future<bool> recordSettingsEdit() => _mutate((p) {
-        final todayKey = StudyProgress.dateKeyOf(DateTime.now());
-        final count = p.settingsEditsDateKey == todayKey
-            ? p.settingsEditsCount + 1
-            : 1;
-        return p.copyWith(
-          settingsEditsDateKey: todayKey,
-          settingsEditsCount: count,
-        );
-      });
 }
 
 final dailyTodosProvider =

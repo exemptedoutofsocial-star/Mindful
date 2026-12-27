@@ -15,6 +15,7 @@ final todaysAppsUsageProvider = StateNotifierProvider<TodaysUsageNotifier,
 class TodaysUsageNotifier
     extends StateNotifier<AsyncValue<Map<String, UsageModel>>> {
   final List<String> _excludedApps;
+  int _request = 0;
 
   TodaysUsageNotifier(this._excludedApps) : super(const AsyncLoading()) {
     refreshTodaysUsage();
@@ -22,6 +23,7 @@ class TodaysUsageNotifier
 
   /// Fetches and updates apps usage for today.
   Future<void> refreshTodaysUsage({bool resetState = false}) async {
+    final request = ++_request;
     /// Set to loading if already loaded
     if (resetState) state = const AsyncLoading();
 
@@ -31,7 +33,10 @@ class TodaysUsageNotifier
       end: DateTime.now(),
     );
 
-    usageMap.removeWhere((k, v) => _excludedApps.contains(k));
-    if (mounted) state = AsyncData(usageMap);
+    if (!mounted || request != _request) return;
+    state = AsyncData({
+      for (final entry in usageMap.entries)
+        if (!_excludedApps.contains(entry.key)) entry.key: entry.value,
+    });
   }
 }

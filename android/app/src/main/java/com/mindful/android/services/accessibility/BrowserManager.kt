@@ -23,6 +23,7 @@ class BrowserManager(
     private val shortsPlatformManager: ShortsPlatformManager,
     private val studyContentManager: StudyContentManager,
     private val blockedContentGoBack: (customAction: Int?, customMessage: String?) -> Unit,
+    private val isConfigCurrent: (StudyConfig) -> Boolean,
     private val isPackageForeground: (String) -> Boolean = { true },
 ) {
     private var mLastRedirectedUrl = ""
@@ -162,8 +163,18 @@ class BrowserManager(
         // 2. Direct video URL -> cached oEmbed lookup -> allowlist/blocklist verdict
         val videoId = YoutubeChannelEngine.extractVideoIdFromUrl(url) ?: return false
         lastYoutubeLookupKey = videoId
-        YoutubeChannelEngine.resolveVideoAsync(videoId = videoId) { resolved ->
-            if (resolved == null || lastYoutubeLookupKey != videoId) return@resolveVideoAsync
+        YoutubeChannelEngine.resolveVideoAsync(observer = this, videoId = videoId) { resolved ->
+            if (lastYoutubeLookupKey != videoId || !isPackageForeground(packageName) ||
+                !isConfigCurrent(studyConfig)
+            ) return@resolveVideoAsync
+            if (resolved == null) {
+                if (studyConfig.youtubeFilterMode == StudyConfig.YOUTUBE_MODE_ALLOWLIST &&
+                    studyConfig.youtubeBlockUnreadableMetadata
+                ) {
+                    blockedContentGoBack.invoke(null, "YouTube channel could not be verified.")
+                }
+                return@resolveVideoAsync
+            }
             val identity = YoutubeChannelEngine.ChannelIdentity(
                 channelIds = if (resolved.channelId.isNotEmpty()) setOf(resolved.channelId) else emptySet(),
                 handles = if (resolved.handle.isNotEmpty()) setOf(resolved.handle) else emptySet(),

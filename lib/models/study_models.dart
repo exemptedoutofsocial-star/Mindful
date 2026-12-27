@@ -707,7 +707,7 @@ class PomodoroState {
       return 0;
     }
     final diff = phaseEndEpochMs - DateTime.now().millisecondsSinceEpoch;
-    return diff > 0 ? (diff ~/ 1000) : 0;
+    return diff > 0 ? ((diff + 999) ~/ 1000) : 0;
   }
 
   /// Advance from the original phase deadlines, not from the time a delayed
@@ -830,16 +830,31 @@ class DailyTodoItem {
     this.fromCalendar = false,
   });
 
+  /// Match the widget: earliest deadlines first, with stable order for ties.
+  static List<DailyTodoItem> pendingByDeadline(List<DailyTodoItem> tasks) {
+    final entries = tasks.indexed.where((entry) => !entry.$2.isDone).toList();
+    entries.sort((a, b) {
+      final first = a.$2.dueEpochMs ?? 0;
+      final second = b.$2.dueEpochMs ?? 0;
+      if (first > 0 && second > 0 && first != second) {
+        return first.compareTo(second);
+      }
+      if ((first > 0) != (second > 0)) return first > 0 ? -1 : 1;
+      return a.$1.compareTo(b.$1);
+    });
+    return entries.map((entry) => entry.$2).toList();
+  }
+
   String? get formattedDueTime {
     final ms = dueEpochMs;
-    if (ms == null || ms <= 0) return null;
+    if (ms == null || ms <= 0 || ms > 8640000000000000) return null;
     final dt = DateTime.fromMillisecondsSinceEpoch(ms);
     final now = DateTime.now();
     final hh = dt.hour.toString().padLeft(2, '0');
     final mm = dt.minute.toString().padLeft(2, '0');
     final isToday =
         dt.year == now.year && dt.month == now.month && dt.day == now.day;
-    final tomorrow = now.add(const Duration(days: 1));
+    final tomorrow = now.copyWith(day: now.day + 1);
     final isTomorrow = dt.year == tomorrow.year &&
         dt.month == tomorrow.month &&
         dt.day == tomorrow.day;
@@ -1073,6 +1088,7 @@ class StudyProgress {
   final List<String> rewardedTaskIds;
   final List<String> unlockedRewards;
   final String doneForTodayDateKey;
+  final String lastDoneRewardDateKey;
   final String calmAnchorNote;
   final List<BrainDumpItem> brainDumpItems;
   final Map<String, int> subjectFocusMinutes;
@@ -1106,6 +1122,7 @@ class StudyProgress {
     this.rewardedTaskIds = const [],
     this.unlockedRewards = const [],
     this.doneForTodayDateKey = '',
+    this.lastDoneRewardDateKey = '',
     this.calmAnchorNote = defaultAnchor,
     this.brainDumpItems = const [],
     this.subjectFocusMinutes = const {},
@@ -1221,6 +1238,7 @@ class StudyProgress {
     List<String>? rewardedTaskIds,
     List<String>? unlockedRewards,
     String? doneForTodayDateKey,
+    String? lastDoneRewardDateKey,
     String? calmAnchorNote,
     List<BrainDumpItem>? brainDumpItems,
     Map<String, int>? subjectFocusMinutes,
@@ -1243,6 +1261,7 @@ class StudyProgress {
         rewardedTaskIds: rewardedTaskIds ?? this.rewardedTaskIds,
         unlockedRewards: unlockedRewards ?? this.unlockedRewards,
         doneForTodayDateKey: doneForTodayDateKey ?? this.doneForTodayDateKey,
+        lastDoneRewardDateKey: lastDoneRewardDateKey ?? this.lastDoneRewardDateKey,
         calmAnchorNote: calmAnchorNote ?? this.calmAnchorNote,
         brainDumpItems: brainDumpItems ?? this.brainDumpItems,
         subjectFocusMinutes: subjectFocusMinutes ?? this.subjectFocusMinutes,
@@ -1276,8 +1295,8 @@ class StudyProgress {
       if (last == null) {
         nextStreak = 1;
       } else {
-        final dayDiff = DateTime(today.year, today.month, today.day)
-            .difference(DateTime(last.year, last.month, last.day))
+        final dayDiff = DateTime.utc(today.year, today.month, today.day)
+            .difference(DateTime.utc(last.year, last.month, last.day))
             .inDays;
         if (dayDiff <= 0) {
           return copyWith(
@@ -1328,6 +1347,7 @@ class StudyProgress {
         'rewardedTaskIds': rewardedTaskIds,
         'unlockedRewards': unlockedRewards,
         'doneForTodayDateKey': doneForTodayDateKey,
+        'lastDoneRewardDateKey': lastDoneRewardDateKey,
         'calmAnchorNote': calmAnchorNote,
         'brainDumpItems': brainDumpItems.map((e) => e.toJson()).toList(),
         'subjectFocusMinutes': subjectFocusMinutes,
@@ -1401,6 +1421,8 @@ class StudyProgress {
         unlockedRewards:
             (map['unlockedRewards'] as List?)?.cast<String>() ?? const [],
         doneForTodayDateKey: map['doneForTodayDateKey'] as String? ?? '',
+        lastDoneRewardDateKey: map['lastDoneRewardDateKey'] as String? ??
+            map['doneForTodayDateKey'] as String? ?? '',
         calmAnchorNote: (map['calmAnchorNote'] as String?)?.trim().isNotEmpty == true
             ? (map['calmAnchorNote'] as String).trim()
             : defaultAnchor,

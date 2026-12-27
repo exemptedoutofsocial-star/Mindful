@@ -308,13 +308,15 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     }
                 }
             },
-            mediaSessionIdentityProvider = {
-                if (::youtubeMediaSessionMonitor.isInitialized) youtubeMediaSessionMonitor.lastActiveIdentity
+            isConfigCurrent = { !destroyed && it == studyConfig },
+            mediaSessionIdentityProvider = { pkg ->
+                if (::youtubeMediaSessionMonitor.isInitialized) youtubeMediaSessionMonitor.activeIdentityFor(pkg)
                 else null
             },
             isPackageForeground = { pkg -> lastForegroundPackage == pkg },
         )
         browserManager = BrowserManager(
+            isConfigCurrent = { !destroyed && it == studyConfig },
             context = this,
             shortsPlatformManager = shortsPlatformManager,
             studyContentManager = studyContentManager,
@@ -754,7 +756,7 @@ class MindfulAccessibilityService : AccessibilityService(), OnSharedPreferenceCh
                     val targetPkgForCheck = activePkg ?: eventPackageName
                     val node = if (targetPkgForCheck == REDDIT_PACKAGE) eventSource ?: root else root
                     processingTarget.set(EventTarget(targetPkgForCheck, root.windowId))
-                    if (targetPkgForCheck !in studyYoutubePackages) studyContentManager.resetYoutubeMetadataRetries()
+                    if (targetPkgForCheck !in studyYoutubePackages) studyContentManager.leaveYoutubePlayer()
                     if (targetPkgForCheck !in studyInstagramPackages) studyContentManager.resetInstagramMetadataRetries()
 
                     // Broadcast event

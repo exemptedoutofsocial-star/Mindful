@@ -39,7 +39,7 @@ class FocusModeNotifier extends StateNotifier<MonthlyFocusModel> {
   Future<void> refreshTimeline() async {
     final productiveDaysMap = await _dao.fetchSessionsDurationMapForInterval(
       monthRange.start,
-      monthRange.end.add(1.days).subtract(1.seconds),
+      monthRange.end.copyWith(day: monthRange.end.day + 1).subtract(1.seconds),
     );
 
     final totalProductiveTime =

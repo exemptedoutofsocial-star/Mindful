@@ -340,7 +340,11 @@ class FgMethodCallHandler(
             }
 
             "giveUpOrFinishFocusSession" -> {
-                val successful = call.arguments<Boolean>() ?: false
+                val successful = call.argument<Boolean>("successful") ?: false
+                val requestedSession = FocusSession(
+                    startTimeMsEpoch = call.argument<Number>("start")?.toLong() ?: 0L,
+                    durationSecs = call.argument<Number>("duration")?.toInt() ?: 0,
+                )
                 val pomodoro = PomodoroState.fromJson(SharedPrefsHelper.getSetPomodoroStateJson(context, null))
                 val effective = pomodoro?.reconcile(System.currentTimeMillis())
                 val studyCfg = StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
@@ -356,7 +360,8 @@ class FgMethodCallHandler(
                 val linkedSession = runCatching {
                     FocusSession.fromJson(SharedPrefsHelper.getSetPomodoroFocusSessionJson(context))
                 }.getOrNull()
-                if (effective != null && linkedSession != null && effective.matchesFocusSession(linkedSession)) {
+                // A stop may arrive before the service has finished binding.
+                if (effective != null && effective.matchesFocusSession(linkedSession ?: requestedSession)) {
                     // A Focus-screen stop must not leave an orphaned Study Hub timer.
                     val finished = if (effective.isRunning) effective.copy(phase = "idle", phaseEndEpochMs = 0L) else effective
                     SharedPrefsHelper.getSetPomodoroStateJson(context, finished.toJson())
@@ -634,6 +639,12 @@ class FgMethodCallHandler(
                     return
                 }
                 SharedPrefsHelper.getSetStudyConfigJson(context, json)
+                if (!cfg.youtubeStudyEnabled || !cfg.canUseYoutubeStudyShortcut) {
+                    SharedPrefsHelper.getSetYoutubeStudyBypassDateKey(context, "")
+                }
+                if (cfg.topThreeTodosOnly != prev.topThreeTodosOnly) {
+                    DailyTodoWidgetProvider.refreshAll(context)
+                }
                 if (SharedPrefsHelper.getOfflineLearningRemainingMs(context) <= 0L) {
                     SharedPrefsHelper.setOfflineLearningAllowlist(context, cfg.offlineLearningAllowlist)
                 }
@@ -665,8 +676,14 @@ class FgMethodCallHandler(
                 val next = PomodoroState.fromJson(json)
                 val effective = previous?.reconcile(System.currentTimeMillis())
                 val arbitraryTransition = previous?.isRunning == true && next != previous && next != effective
-                if (next == null || (arbitraryTransition &&
-                        (next.phase != "idle" || SharedPrefsHelper.isInvincibleModeRestrictingNow(context))) ||
+                val starting = next?.isRunning == true && previous?.isRunning != true
+                val incompatibleSession = starting && (SharedPrefsHelper.isFocusSessionActive(context) ||
+                    SharedPrefsHelper.getOfflineLearningRemainingMs(context) > 0L)
+                val protectedStop = arbitraryTransition && (SharedPrefsHelper.isInvincibleModeRestrictingNow(context) ||
+                    StudyConfig.fromJson(SharedPrefsHelper.getSetStudyConfigJson(context, null))
+                        .activeStudyScheduleAt(System.currentTimeMillis()) != null)
+                if (next == null || incompatibleSession || protectedStop ||
+                    (arbitraryTransition && next.phase != "idle") ||
                     (previous != null && previous.phase == "idle" && previous.cycleStartEpochMs > 0L &&
                         next.isRunning && next.cycleStartEpochMs <= previous.cycleStartEpochMs)) {
                     result.success(false)
@@ -916,12 +933,20 @@ class FgMethodCallHandler(
             }
 
             "saveStudyProgressJson" -> {
-                val json = call.arguments<String>()
-                if (json == null || runCatching { org.json.JSONObject(json) }.isFailure) {
+                val json = call.argument<String>("json")
+                val expected = call.argument<String>("expected")
+                if (json == null || expected == null || runCatching { org.json.JSONObject(json) }.isFailure) {
                     result.success(false)
                     return
                 }
-                SharedPrefsHelper.getSetStudyProgressJson(context, json)
+                // Native focus logging and the floating notes tool use this same monitor.
+                synchronized(SharedPrefsHelper) {
+                    if (SharedPrefsHelper.getSetStudyProgressJson(context, null) != expected) {
+                        result.success(false)
+                        return
+                    }
+                    SharedPrefsHelper.getSetStudyProgressJson(context, json)
+                }
                 DailyTodoWidgetProvider.refreshAll(context)
                 result.success(true)
             }
